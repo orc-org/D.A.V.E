@@ -124,6 +124,12 @@ Action: `FollowRoute` restarts the followed route from its first waypoint (in th
 
 **Home and the add services.** All add-waypoint/obstacle services need home, because local coordinates are relative to it. If home is not set and there is no GNSS fix yet, the request is ignored and an error is logged (the services return no status). With a fix, home is set to the current position and a warning is logged; call `ResetHome` to choose it explicitly. (They used to set home silently, even before any fix.)
 
+**Home and fix guards** (`nav_fix.hpp`):
+- `ResetHome` returns `success = false` and logs an error for a position that is not finite, outside ±90° latitude or ±180° longitude, or (0, 0), which is what an empty UI field gives. One bad home used to turn every stored route into NaN.
+- Changing home before any fix resets the rover's placeholder position to the new home. Before this, the placeholder was rebased like a measurement and could land thousands of kilometres away.
+- A waypoint only counts as reached when there is a fix. Before one, a waypoint within 2 m of home was skipped.
+- With `use_gps_fix_topic:=true`, the heading is the direction of travel over the last 0.5 m, rather than between two consecutive fixes. The old method froze the heading below 0.5 m/s at 10 Hz and let GPS jitter swing it while the rover was stopped.
+
 Topic: `NAVDisplayInfo` (`navigation_interfaces/DisplayInfo`) carries rover and waypoint positions in all three systems, `heading`, `bearing2waypoint`, `range2waypoint`, speed and the current preference/route selection.
 
 ## Testing without hardware
