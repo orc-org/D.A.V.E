@@ -54,9 +54,17 @@ class MotionCoordinatorNode(Node):
         self.declare_parameter('wheel_separation', 0.60)
         self.declare_parameter('max_wheel_speed', 1.0)
         self.declare_parameter('gripper_max_steps', 40000.0)
+        # Deadman for /arm_manual_vel: the dashboard repeats the command while a key or stick is held, so
+        # an older command means the operator let go or the link dropped. 0.4 s matches the stepper
+        # drivers, so the arm model stops when the real arm does.
+        self.declare_parameter('manual_vel_timeout', 0.4)
         self.wheel_separation = float(self.get_parameter('wheel_separation').value)
         self.max_wheel_speed = float(self.get_parameter('max_wheel_speed').value)
         self.gripper_max_steps = float(self.get_parameter('gripper_max_steps').value)
+        self.manual_vel_timeout = float(self.get_parameter('manual_vel_timeout').value)
+        if not (math.isfinite(self.manual_vel_timeout) and self.manual_vel_timeout > 0.0):
+            raise ValueError(f'manual_vel_timeout must be a positive number of seconds, '
+                             f'got {self.manual_vel_timeout}')
         self.odom_timeout_s = 0.5
         self.last_odom_time = None
         self.using_odom = None   # for logging the switch between measured and simulated base pose
@@ -101,6 +109,7 @@ class MotionCoordinatorNode(Node):
         self.auto_mode_sub = self.create_subscription(Bool, '/auto_mode', self.auto_mode_cb, 10)
 
         self.arm_manual_vel = 0.0
+        self.last_manual_vel_time = None
         self.arm_manual_vel_sub = self.create_subscription(Float32, '/arm_manual_vel', self.arm_manual_vel_cb, 10)
         
         # services
@@ -129,7 +138,10 @@ class MotionCoordinatorNode(Node):
         self.gripper_pos = max(0.0, min(1.0, float(msg.data) / max(self.gripper_max_steps, 1.0)))
 
     def arm_manual_vel_cb(self, msg):
-        self.arm_manual_vel = msg.data
+        if not math.isfinite(msg.data):
+            return
+        self.arm_manual_vel = float(msg.data)
+        self.last_manual_vel_time = time.monotonic()
 
     def odom_cb(self, msg):
         # measured base pose (planar) from rover_ekf
@@ -140,8 +152,21 @@ class MotionCoordinatorNode(Node):
         self.last_odom_time = time.monotonic()
 
     def auto_mode_cb(self, msg):
-        self.auto_mode = msg.data
+        was_auto = self.auto_mode
+        self.auto_mode = bool(msg.data)
+        if self.auto_mode == was_auto:
+            return
         self.get_logger().info(f"Control Mode changed: {'AUTO (IK)' if self.auto_mode else 'MANUAL'}")
+        # Leaving auto mode: the last smoothed IK command was the last thing sent on cmd_vel, and the
+        # wheels keep it until a downstream timeout (0.5 s in the VESC driver, 0.3 s in sim_drive_bridge).
+        # Send one zero Twist so the rover stops now.
+        if was_auto and self.allow_base_motion:
+            self.cmd_linear_x = 0.0
+            self.cmd_angular_z = 0.0
+            self.cmd_vel_pub.publish(Twist())
+        # Drop any manual arm command from before auto mode so it cannot resume on the way out.
+        self.arm_manual_vel = 0.0
+        self.last_manual_vel_time = None
 
     def update_loop(self):
         now_time = time.monotonic()
@@ -221,6 +246,11 @@ class MotionCoordinatorNode(Node):
             self.cmd_vel_pub.publish(twist)
         else:
             # manual mode: update arm joint angle from manual velocity command
+            if self.arm_manual_vel != 0.0 and (self.last_manual_vel_time is None or
+                                               now_time - self.last_manual_vel_time > self.manual_vel_timeout):
+                self.arm_manual_vel = 0.0
+                self.get_logger().warn(
+                    f"No /arm_manual_vel for {self.manual_vel_timeout:.2f} s: arm stopped (deadman)")
             if abs(self.arm_manual_vel) > 0.01:
                 current_deg = math.degrees(self.wrist.angle_y)
                 new_deg = current_deg + math.degrees(self.arm_manual_vel) * dt
