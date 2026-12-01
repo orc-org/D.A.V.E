@@ -15,16 +15,18 @@
 class Waypoint {
 
 protected:
-    double x;           // Local east/west coordinate (east is in the +ve direction)
-    double y;           // Local north/south coordinate (north is in the +ve direction)
-    
-    double longitude;   // Geodetic Longitude
-    double latitude;    // Geodetic Latitude
-    double altitude;    // Geodetic Altitude
+    // All zero until a constructor sets them. EarthCentred_To_GeodeticApprox() returns early at the Earth's
+    // centre (a local point made before home is set) without touching altitude, which was then uninitialised.
+    double x = 0.0;           // Local east/west coordinate (east is in the +ve direction)
+    double y = 0.0;           // Local north/south coordinate (north is in the +ve direction)
 
-    double ECEF_x;      // Earth Centered Earth Fixed X coordinate
-    double ECEF_y;      // Earth Centered Earth Fixed Y coordinate
-    double ECEF_z;      // Earth Centered Earth Fixed Z coordinate
+    double longitude = 0.0;   // Geodetic Longitude
+    double latitude = 0.0;    // Geodetic Latitude
+    double altitude = 0.0;    // Geodetic Altitude
+
+    double ECEF_x = 0.0;      // Earth Centered Earth Fixed X coordinate
+    double ECEF_y = 0.0;      // Earth Centered Earth Fixed Y coordinate
+    double ECEF_z = 0.0;      // Earth Centered Earth Fixed Z coordinate
 
     inline static constexpr double home_x = 0.0;          // local coordinates of the home base
     inline static constexpr double home_y = 0.0;          // local coordinates of the home base
