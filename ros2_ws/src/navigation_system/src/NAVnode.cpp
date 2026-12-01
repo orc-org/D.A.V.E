@@ -629,33 +629,31 @@ static bool eraseObstacleAt(Obstacle** obstacles, int& obstacleCount, int index)
     return true;
 }
 
+// Obstacles are removed like waypoints: the one whose centre is nearest, within
+// ListOfWaypoints::kRemoveRadius metres in the local frame. A 1e-6 match failed for float32 inputs
+// (and for any coordinate after a ResetHome rebase or from a NAVDisplay click).
 bool NAVnode::removeLocalObstacle_helper(double x, double y){
+    if (!std::isfinite(x) || !std::isfinite(y)) return false;
+    int nearest = -1;
+    double nearestDistance = ListOfWaypoints::kRemoveRadius;
     for(int i = 0; i < obstacleCount; i++){
-        if (std::abs(obstacles[i]->getX() - x) < 1e-6 && std::abs(obstacles[i]->getY() - y) < 1e-6){
-            return eraseObstacleAt(obstacles, obstacleCount, i);
+        const double d = std::hypot(obstacles[i]->getX() - x, obstacles[i]->getY() - y);
+        if (d <= nearestDistance){
+            nearest = i;
+            nearestDistance = d;
         }
     }
-    return false;
+    return nearest >= 0 && eraseObstacleAt(obstacles, obstacleCount, nearest);
 }
 
 bool NAVnode::removeGeodeticObstacle_helper(double latitude, double longitude){
-    for(int i = 0; i < obstacleCount; i++){
-        if (std::abs(obstacles[i]->getLatitude() - latitude) < 1e-6 && std::abs(obstacles[i]->getLongitude() - longitude) < 1e-6){
-            return eraseObstacleAt(obstacles, obstacleCount, i);
-        }
-    }
-    return false;
+    Waypoint position(longitude, latitude, 0.0, true);   // constructor order is (longitude, latitude, altitude)
+    return removeLocalObstacle_helper(position.getX(), position.getY());
 }
 
 bool NAVnode::removeEarthCentredObstacle_helper(double x, double y, double z){
-    for(int i = 0; i < obstacleCount; i++){
-        if (std::abs(obstacles[i]->getECEF_x() - x) < 1e-6 &&
-            std::abs(obstacles[i]->getECEF_y() - y) < 1e-6 &&
-            std::abs(obstacles[i]->getECEF_z() - z) < 1e-6){
-            return eraseObstacleAt(obstacles, obstacleCount, i);
-        }
-    }
-    return false;
+    Waypoint position(x, y, z, false);
+    return removeLocalObstacle_helper(position.getX(), position.getY());
 }
 
     // Constructor
