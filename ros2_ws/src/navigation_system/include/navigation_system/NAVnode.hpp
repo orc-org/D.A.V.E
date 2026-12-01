@@ -24,6 +24,7 @@
 #include "ListOfWaypoints.hpp"
 #include "Waypoint.hpp"
 #include "Obstacle.hpp"
+#include "nav_fix.hpp"
 #include "NAVnode.hpp"
 #include "SerialPort.hpp"
 
@@ -100,7 +101,7 @@ private:
     bool routeFinished;         // true once the last waypoint of the followed route has been reached
     std::string gnssBuffer;     // serial bytes kept across timer ticks, so a sentence split between two reads is not lost
     double lastSpeed = 0.0;     // km/h, held until the next RMC/VTG sentence
-    double lastHeading = 0.0;   // rad, course over ground, held until the next RMC/VTG sentence
+    double lastHeading = 0.0;   // rad, course over ground, held until the next RMC/VTG sentence (or 0.5 m of /gps/fix travel)
     bool hasFix = false;        // true once a valid GNSS position has been parsed
     bool verify_nmea_checksum_ = true;
     bool use_gps_fix_topic_ = false;
@@ -108,6 +109,7 @@ private:
     double prev_fix_x_ = 0.0;
     double prev_fix_y_ = 0.0;
     int64_t prev_fix_ns_ = 0;
+    nav_fix::HeadingTracker headingTracker_;   // /gps/fix course over ground, from 0.5 m of travel
     std::shared_ptr<NAVGoalHandle> activeGoal;   // the FollowRoute goal being tracked, if any
     int goalFeedbackTicks = 0;
 

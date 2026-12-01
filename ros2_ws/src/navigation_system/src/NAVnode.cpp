@@ -1,6 +1,7 @@
 #include "NAVnode.hpp"
 #include "nav_nmea.hpp"
 #include "nav_detour.hpp"
+#include "nav_fix.hpp"
 #include <algorithm>
 
 using std::placeholders::_1;
@@ -866,7 +867,9 @@ void NAVnode::mainTimer(){
     }
 
     // check if we have arrived at the waypoint (we will count "arrival" as being within 2m)
-    if (nextWaypoint != nullptr && nextWaypoint->point != nullptr) {
+    // Only with a fix: before one, currentPosition is a placeholder at home, and a waypoint within 2 m of
+    // home was counted as reached and skipped.
+    if (hasFix && nextWaypoint != nullptr && nextWaypoint->point != nullptr) {
 
         double dx = nextWaypoint->point->getX() - currentPosition->getX();
         double dy = nextWaypoint->point->getY() - currentPosition->getY();
@@ -911,11 +914,9 @@ void NAVnode::mainTimer(){
 }
 
 void NAVnode::gpsFixCallback(const sensor_msgs::msg::NavSatFix::SharedPtr msg){
-    if (msg->status.status < 0 || !std::isfinite(msg->latitude) || !std::isfinite(msg->longitude)) {
+    if (msg->status.status < 0 || !nav_fix::isUsablePosition(msg->latitude, msg->longitude)) {
         have_prev_fix_ = false;
-        return;
-    }
-    if (std::abs(msg->latitude) < 1e-4 && std::abs(msg->longitude) < 1e-4) {
+        headingTracker_.reset();
         return;
     }
     const double alt = std::isfinite(msg->altitude) ? msg->altitude : 0.0;
@@ -929,14 +930,10 @@ void NAVnode::gpsFixCallback(const sensor_msgs::msg::NavSatFix::SharedPtr msg){
         const double dist = std::hypot(dx, dy);
         if (dt_s > 0.05) {
             lastSpeed = (dist / dt_s) * 3.6;  // km/h
-            if (dist > 0.05) {
-                double h = std::atan2(dx, dy);
-                if (h < 0.0) h += 2.0 * Waypoint::pi;
-                lastHeading = h;
-            }
         }
     }
     if (Waypoint::isHomeSet()) {
+        headingTracker_.update(updated->getX(), updated->getY(), lastHeading);
         prev_fix_x_ = updated->getX();
         prev_fix_y_ = updated->getY();
         prev_fix_ns_ = stamp_ns;
@@ -1269,8 +1266,17 @@ void NAVnode::selectRouteToEdit(const std::shared_ptr<SelectRoute::Request> requ
 
 void NAVnode::rebaseWaypointsToHome(){
     have_prev_fix_ = false;
+    headingTracker_.reset();
     if (currentPosition != nullptr) {
-        currentPosition->EarthCentred_To_Local();
+        if (hasFix) {
+            currentPosition->EarthCentred_To_Local();
+        } else {
+            // No fix yet: currentPosition is only a placeholder, not a measurement. Rebasing it moved it to
+            // wherever the old placeholder sat relative to the new home: thousands of km away when it was made
+            // before any home was set (its Earth-centred coordinates were then the centre of the Earth).
+            delete currentPosition;
+            currentPosition = new Waypoint(0.0, 0.0);
+        }
     }
     for (int i = 0; i < 5; ++i) {
         if (lastFiveWaypoints[i] != nullptr) {
@@ -1295,6 +1301,13 @@ void NAVnode::rebaseWaypointsToHome(){
 }
 
 void NAVnode::resetHome(const std::shared_ptr<ResetHome::Request> request, std::shared_ptr<ResetHome::Response> response){
+    if (!nav_fix::isUsablePosition(request->latitude, request->longitude)) {
+        RCLCPP_ERROR(this->get_logger(), "ResetHome rejected: latitude %f, longitude %f is not a valid position "
+                                         "(must be finite, |lat| <= 90, |lon| <= 180, and not 0, 0).",
+                     request->latitude, request->longitude);
+        response->success = false;
+        return;
+    }
     Waypoint* point = new Waypoint(request->longitude, request->latitude, 0, true); // constructor order is (longitude, latitude, altitude)
 
     if(point->setHome(point, request->password)) {

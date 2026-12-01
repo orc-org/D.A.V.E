@@ -4,6 +4,7 @@
 #include <string>
 #include "nav_nmea.hpp"
 #include "nav_detour.hpp"
+#include "nav_fix.hpp"
 #include "Obstacle.hpp"
 #include "Waypoint.hpp"
 
@@ -101,4 +102,36 @@ TEST(NavDetourTest, TrackThroughTheCentreUsesTheTrackNormal)
     const auto none = nav_detour::detourDirection(5.0, 5.0, 5.0, 5.0, 0.0, 0.0);
     EXPECT_EQ(none[0], 0.0);
     EXPECT_EQ(none[1], 0.0);
+}
+
+TEST(NavFixTest, ResetHomeRejectsNonFiniteOutOfRangeAndNullPositions)
+{
+    EXPECT_TRUE(nav_fix::isUsablePosition(51.46, -112.70));
+    EXPECT_TRUE(nav_fix::isUsablePosition(-90.0, 180.0));
+    EXPECT_FALSE(nav_fix::isUsablePosition(std::nan(""), -112.70));
+    EXPECT_FALSE(nav_fix::isUsablePosition(51.46, INFINITY));
+    EXPECT_FALSE(nav_fix::isUsablePosition(95.0, -112.70));
+    EXPECT_FALSE(nav_fix::isUsablePosition(51.46, -200.0));
+    EXPECT_FALSE(nav_fix::isUsablePosition(0.0, 0.0));
+}
+
+TEST(NavFixTest, HeadingUpdatesWhenDrivingSlowly)
+{
+    // 0.2 m/s at 10 Hz is 2 cm per fix: under the old 5 cm per-fix threshold the heading never changed
+    nav_fix::HeadingTracker tracker;
+    double heading = 0.0;
+    double x = 0.0, y = 0.0;
+    for (int i = 0; i < 30; ++i) { y += 0.02; tracker.update(x, y, heading); }   // north
+    EXPECT_NEAR(heading, 0.0, 1e-9);
+    for (int i = 0; i < 30; ++i) { x += 0.02; tracker.update(x, y, heading); }   // then east
+    EXPECT_NEAR(heading, M_PI / 2.0, 0.2);
+}
+
+TEST(NavFixTest, HeadingHoldsThroughJitterWhileStopped)
+{
+    nav_fix::HeadingTracker tracker;
+    double heading = 1.0;
+    const double jitter[][2] = {{0.0, 0.0}, {0.15, -0.1}, {-0.2, 0.1}, {0.1, 0.2}, {-0.1, -0.2}};
+    for (const auto& p : jitter) EXPECT_FALSE(tracker.update(p[0], p[1], heading));
+    EXPECT_DOUBLE_EQ(heading, 1.0);
 }
