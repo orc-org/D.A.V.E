@@ -94,6 +94,9 @@ if(BUILD_TESTING)
   target_include_directories(test_nav_math PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/navigation_system>
   )
+
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_gps_bridge test/test_gps_bridge.py)
 endif()
 
 ament_package()
