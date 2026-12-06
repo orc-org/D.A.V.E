@@ -28,9 +28,12 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     read -r -p "world [1]: " w_sel
     if [[ "${w_sel,,}" == "c" ]]; then
         read -r -p "path to .sdf file: " world_val
+        world_val="${world_val/#\~/$HOME}"
+        [ -f "$world_val" ] || { echo "error: world file not found: $world_val" >&2; exit 1; }
+    elif [[ "$w_sel" =~ ^[0-9]+$ ]] && [ "$w_sel" -ge 1 ] && [ "$w_sel" -le "${#worlds[@]}" ]; then
+        world_val="${worlds[$((w_sel - 1))]}"
     else
-        w_idx=$(( ${w_sel:-1} - 1 ))
-        world_val="${worlds[$w_idx]:-${worlds[0]}}"
+        world_val="${worlds[0]}"
     fi
 
     backends=()
@@ -59,7 +62,9 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
 else
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --slam) SLAM="$2"; shift 2 ;;
+            --slam)
+                [ "$#" -ge 2 ] || { echo "error: --slam requires a value" >&2; exit 2; }
+                SLAM="$2"; shift 2 ;;
             *) LAUNCH_ARGS+=("$1"); shift ;;
         esac
     done
@@ -150,7 +155,9 @@ SLAM_PIDS=()
 SLAM_CHECKS=()
 if [ "$SLAM" != "none" ]; then
     sleep 2
-    slam_start "$SCRIPT_DIR"
+    if kill -0 "$SIM_PID" 2>/dev/null; then
+        slam_start "$SCRIPT_DIR"
+    fi
 fi
 
 # report children that died during start-up instead of claiming success
