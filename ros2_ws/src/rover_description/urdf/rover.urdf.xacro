@@ -1,6 +1,11 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dave_rover">
 
+  <!-- sensor toggles (overridden by sim.launch.py) -->
+  <xacro:arg name="enable_lidar"  default="true" />
+  <xacro:arg name="enable_imu"    default="true" />
+  <xacro:arg name="enable_camera" default="true" />
+
   <!-- configuration and external parameters -->
   <xacro:property name="config_path" value="$(find rover_description)/config/physical_params.yaml" />
   <xacro:property name="params" value="${xacro.load_yaml(config_path)['robot_dimensions']}" />
