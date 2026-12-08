@@ -54,7 +54,9 @@ It returns the total linear and angular change.
 
 $$ u_v = \operatorname{clip}\!\left(\frac{\Delta s}{\Delta t}, \pm 0.8\ \text{m/s}\right),\ \ u_\omega = \operatorname{clip}\!\left(\frac{\Delta\psi}{\Delta t}, \pm 1.0\ \text{rad/s}\right),\qquad c_k = \alpha\,u + (1-\alpha)\,c_{k-1},\ \ \alpha = 0.15 $$
 
-and published as `Twist` on `cmd_vel`, **only when `allow_base_motion:=true`** (default false since the 2026-11-15 review). Otherwise auto mode solves the IK for the arm alone (`move_base=False`, base pose restored afterwards) and publishes nothing on `cmd_vel`: the arm node used to be able to drive the rover on a made-up pose. Enable it only in simulation or with a real pose on `/ekf/odometry`. In manual mode the wrist angle integrates `/arm_manual_vel`.
+and published as `Twist` on `cmd_vel`, **only when `allow_base_motion:=true`** (default false since the 2026-11-15 review). Otherwise auto mode solves the IK for the arm alone (`move_base=False`, base pose restored afterwards) and publishes nothing on `cmd_vel`: the arm node used to be able to drive the rover on a made-up pose. Enable it only in simulation or with a real pose on `/ekf/odometry`. Switching from auto to manual with `allow_base_motion:=true` publishes one zero `Twist`, so the rover stops at once instead of coasting on the last IK command until a downstream timeout.
+
+In manual mode the wrist angle integrates `/arm_manual_vel`. The dashboard repeats that command at 10 Hz while a key or stick is held; if none arrives for `manual_vel_timeout` (default `0.4 s`, the same as the stepper drivers) the command is zeroed, so the model stops when the real arm does. Non-finite values are ignored, and a manual command from before auto mode does not resume after it.
 
 ### Base pose: measured when the EKF runs
 
