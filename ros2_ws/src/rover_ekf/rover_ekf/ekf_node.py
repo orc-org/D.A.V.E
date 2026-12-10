@@ -40,6 +40,15 @@ def load_wheel_radius_from_config(default: float = 0.15, config_path: str = None
     return float(default)
 
 
+def check_param(name: str, value, positive: bool = False) -> float:
+    """Return value as float, or raise ValueError so a bad config stops the node at startup instead of
+    running on a guessed value. Requires a finite value, and > 0 when positive is set."""
+    value = float(value)
+    if not math.isfinite(value) or (positive and value <= 0.0):
+        raise ValueError(f'{name} must be finite{" and > 0" if positive else ""}, got {value}')
+    return value
+
+
 def wrap_angle_rad(angle: float) -> float:
     """Wrap angle in radians to [-pi, pi]."""
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
@@ -183,35 +192,26 @@ class RoverEKFNode(Node):
         self.publish_tf = bool(self.get_parameter('publish_tf').value)
         # Measured wheel speed from vesc_can_driver_node (/wheel_states, wheel rad/s from VESC ERPM) is
         # preferred over the commands whenever it is fresh. Defaults to rover_description/config/physical_params.yaml
-        # (0.15 m) to stay aligned with vesc_can_driver_node unless overridden via ROS parameter.
+        # to stay aligned with vesc_can_driver_node unless overridden via ROS parameter. No hard-coded fallback:
+        # if the file can't be read and no wheel_radius is passed, the node refuses to start.
         self.declare_parameter('topic_wheel_states', '/wheel_states')
-        default_wheel_radius = load_wheel_radius_from_config(default=0.15, logger=self.get_logger())
+        default_wheel_radius = load_wheel_radius_from_config(default=float('nan'), logger=self.get_logger())
         self.declare_parameter('wheel_radius', default_wheel_radius)
-        self.wheel_radius = float(self.get_parameter('wheel_radius').value)
-        if not math.isfinite(self.wheel_radius) or self.wheel_radius <= 0.0:
-            raise ValueError(f'wheel_radius must be finite and > 0.0, got {self.wheel_radius}')
+        self.wheel_radius = check_param('wheel_radius', self.get_parameter('wheel_radius').value, positive=True)
         # /cmd_vel is a command, not a measurement, and was fused in addition to /motor/* (double counting)
         self.declare_parameter('fuse_cmd_vel', False)
         # Local frame origin. NaN = the first GPS fix. Set it to NAVnode's home waypoint so both share a frame.
         self.declare_parameter('datum_latitude', float('nan'))
         self.declare_parameter('datum_longitude', float('nan'))
-        imu_yaw_offset_deg = float(self.get_parameter('imu_yaw_offset_deg').value)
-        if not math.isfinite(imu_yaw_offset_deg):
-            self.get_logger().warn(f'Invalid imu_yaw_offset_deg={imu_yaw_offset_deg}; defaulting to 90.0 deg')
-            imu_yaw_offset_deg = 90.0
-        self.imu_yaw_offset = math.radians(imu_yaw_offset_deg)
-        self.speed_per_command = float(self.get_parameter('speed_per_motor_command').value)
-        if not math.isfinite(self.speed_per_command) or self.speed_per_command < 0.0:
-            self.get_logger().warn(f'Invalid speed_per_motor_command={self.speed_per_command}; defaulting to 1.0')
-            self.speed_per_command = 1.0
+        self.imu_yaw_offset = math.radians(
+            check_param('imu_yaw_offset_deg', self.get_parameter('imu_yaw_offset_deg').value))
+        self.speed_per_command = check_param(
+            'speed_per_motor_command', self.get_parameter('speed_per_motor_command').value, positive=True)
         self.fuse_cmd_vel = bool(self.get_parameter('fuse_cmd_vel').value)
         datum_lat = float(self.get_parameter('datum_latitude').value)
         datum_lon = float(self.get_parameter('datum_longitude').value)
 
-        self.freq = float(self.get_parameter('frequency').value)
-        if not math.isfinite(self.freq) or self.freq <= 0.0:
-            self.get_logger().warn(f'Invalid frequency={self.freq}; defaulting to 20.0 Hz')
-            self.freq = 20.0
+        self.freq = check_param('frequency', self.get_parameter('frequency').value, positive=True)
         self.dt = 1.0 / max(self.freq, 1.0)
         self.topic_imu_euler = str(self.get_parameter('topic_imu_euler').value)
         self.topic_imu_raw = str(self.get_parameter('topic_imu_raw').value)

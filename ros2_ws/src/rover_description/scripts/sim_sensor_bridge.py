@@ -58,14 +58,12 @@ class SimSensorBridge(Node):
         self.datum_lat = float(self.get_parameter('datum_latitude').value)
         self.datum_lon = float(self.get_parameter('datum_longitude').value)
         self.datum_alt = float(self.get_parameter('datum_altitude').value)
+        # No fallback geometry: a bad value stops the bridge at startup instead of running on a guess.
         self.wheel_radius = float(self.get_parameter('wheel_radius').value)
-        if not math.isfinite(self.wheel_radius) or self.wheel_radius <= 0.0:
-            self.get_logger().warn(f"Invalid wheel_radius={self.wheel_radius}; defaulting to 0.15 m")
-            self.wheel_radius = 0.15
         self.wheel_separation = float(self.get_parameter('wheel_separation').value)
-        if not math.isfinite(self.wheel_separation) or self.wheel_separation <= 0.0:
-            self.get_logger().warn(f"Invalid wheel_separation={self.wheel_separation}; defaulting to 0.60 m")
-            self.wheel_separation = 0.60
+        for name, value in (('wheel_radius', self.wheel_radius), ('wheel_separation', self.wheel_separation)):
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f'{name} must be finite and > 0, got {value}')
         self.gps_period_s = 1.0 / max(float(self.get_parameter('gps_rate_hz').value), 0.5)
         self.gps_var = float(self.get_parameter('gps_variance_m2').value)
 

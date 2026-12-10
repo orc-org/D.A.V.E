@@ -1,7 +1,11 @@
 import math
 import numpy as np
+import pytest
+import rclpy
 
 from rover_ekf.ekf_node import (
+    RoverEKFNode,
+    check_param,
     compute_wheel_forward_omega,
     joseph_update,
     load_wheel_radius_from_config,
@@ -115,3 +119,60 @@ def test_joseph_update_handles_singular_innovation_nonfinite_and_wrapping():
     # Out-of-range theta after update wraps to [-pi, pi]
     x_wrap, _ = joseph_update(x, P, H, np.array([0.5]), np.array([[0.01]]), wrap_angle_idx=2)
     assert -math.pi <= x_wrap[2] <= math.pi
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
+def test_check_param_rejects_non_finite(value):
+    with pytest.raises(ValueError):
+        check_param('x', value)
+
+
+@pytest.mark.parametrize('value', [0.0, -0.15])
+def test_check_param_positive_rejects_zero_and_negative(value):
+    with pytest.raises(ValueError):
+        check_param('x', value, positive=True)
+
+
+def test_check_param_accepts_valid_values():
+    assert check_param('imu_yaw_offset_deg', -90) == -90.0   # negative is fine without positive=True
+    assert check_param('frequency', 20.0, positive=True) == 20.0
+
+
+def _make_node(*params):
+    """Build RoverEKFNode with ROS parameter overrides (name:=value), always cleaning up rclpy."""
+    args = ['--ros-args']
+    for p in params:
+        args += ['-p', p]
+    rclpy.init(args=args)
+    try:
+        RoverEKFNode().destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_node_starts_with_valid_params():
+    _make_node('wheel_radius:=0.15')
+
+
+@pytest.mark.parametrize('param', [
+    'wheel_radius:=0.0',
+    'wheel_radius:=-0.15',
+    'wheel_radius:=.nan',
+    'imu_yaw_offset_deg:=.nan',
+    'speed_per_motor_command:=0.0',
+    'speed_per_motor_command:=-1.0',
+    'frequency:=0.0',
+    'frequency:=.inf',
+])
+def test_node_refuses_to_start_on_invalid_param(param):
+    """A bad config value stops the node at startup instead of falling back to a guessed value."""
+    with pytest.raises(ValueError):
+        _make_node('wheel_radius:=0.15', param)
+
+
+def test_node_refuses_to_start_without_physical_params(monkeypatch):
+    """No readable physical_params.yaml and no wheel_radius override: no 0.15 m guess, the node fails."""
+    import ament_index_python.packages as ament_pkgs
+    monkeypatch.setattr(ament_pkgs, 'get_package_share_directory', lambda _pkg: '/nonexistent/share')
+    with pytest.raises(ValueError):
+        _make_node()

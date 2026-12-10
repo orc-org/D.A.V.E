@@ -1,4 +1,3 @@
-import math
 import os
 import xacro
 import yaml
@@ -12,29 +11,15 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
-def _load_drive_dimensions(pkg_dir: str):
-    wheel_radius = 0.15
-    wheel_separation = 0.60
-    params_path = os.path.join(pkg_dir, 'config', 'physical_params.yaml')
-    try:
-        with open(params_path, 'r', encoding='utf-8') as f:
-            data = yaml.safe_load(f) or {}
-        dims = data.get('robot_dimensions') or {}
-        wr = float(dims.get('wheel_radius', wheel_radius))
-        wy = float(dims.get('wheel_y_offset', 0.5 * wheel_separation))
-        if math.isfinite(wr) and wr > 0.0:
-            wheel_radius = wr
-        if math.isfinite(wy) and wy > 0.0:
-            wheel_separation = 2.0 * wy
-    except Exception:
-        pass
-    return wheel_radius, wheel_separation
-
-
 def generate_launch_description():
     pkg_rover_description = get_package_share_directory('rover_description')
     pkg_ros_gz_sim = get_package_share_directory('ros_gz_sim')
-    wheel_radius, wheel_separation = _load_drive_dimensions(pkg_rover_description)
+    # Wheel geometry from the file the URDF reads. No fallback: a missing file or key stops the launch,
+    # and sim_sensor_bridge / rover_ekf refuse to start on a non-finite or non-positive value.
+    with open(os.path.join(pkg_rover_description, 'config', 'physical_params.yaml'), encoding='utf-8') as f:
+        dims = yaml.safe_load(f)['robot_dimensions']
+    wheel_radius = float(dims['wheel_radius'])
+    wheel_separation = 2.0 * float(dims['wheel_y_offset'])
 
     # launch configurations
     use_rviz = LaunchConfiguration('use_rviz')
