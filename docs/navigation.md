@@ -117,6 +117,10 @@ It is a reactive geometric patch, not a planner: no costs, no kinodynamics, no g
 - Route selection: `SelectRouteToFollow`, `SelectRouteToEdit`, `ToggleRouteToFollow`, `ToggleRouteToEdit`, `TargetNextWaypoint`, `TargetPreviousWaypoint`, `ToggleDirection`, `StopNavigating`, `ClearRoute`.
 - Add (local / geodetic / earth-centred): `AddLocalWaypoint`, `AddLocalWaypointAtIndex`, `AddLocalObstacle`, `AddGeodeticWaypoint`, `AddGeodeticWaypointAtIndex`, `AddGeodeticObstacle`, `AddEarthCentredWaypoint`, `AddEarthCentredWaypointAtIndex`, `AddEarthCentredObstacle`.
 - Remove: `RemoveLocalWaypoint`, `RemoveGeodeticWaypoint`, `RemoveEarthCentredWaypoint`, `RemoveLocalObstacle`, `RemoveGeodeticObstacle`, `RemoveEarthCentredObstacle`, `RemoveLastWaypoint`, `RemoveLastObstacle`.
+  - A remove-by-position request deletes the nearest waypoint (in the edited route) or obstacle within 1 m, measured in the local frame (`ListOfWaypoints::kRemoveRadius`). Previously it needed an exact match, which almost never happened:
+    - the add services send `float32` and the remove services `float64`;
+    - `ResetHome` rebases stored coordinates;
+    - a NAVDisplay shift-click sends the clicked map position.
 - Settings: `ResetHome` (requires the password in `Waypoint::password`, currently hard-coded), `ToggleDebug`, `TogglePreference`, `ToggleCircumnavigationStyle`.
 - Raw GNSS pass-through: `SendToGNSS`, `ReadFromGNSS`.
 

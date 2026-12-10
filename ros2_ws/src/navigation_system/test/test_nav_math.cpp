@@ -5,6 +5,7 @@
 #include "nav_nmea.hpp"
 #include "nav_detour.hpp"
 #include "nav_fix.hpp"
+#include "ListOfWaypoints.hpp"
 #include "Obstacle.hpp"
 #include "Waypoint.hpp"
 
@@ -134,4 +135,25 @@ TEST(NavFixTest, HeadingHoldsThroughJitterWhileStopped)
     const double jitter[][2] = {{0.0, 0.0}, {0.15, -0.1}, {-0.2, 0.1}, {0.1, 0.2}, {-0.1, -0.2}};
     for (const auto& p : jitter) EXPECT_FALSE(tracker.update(p[0], p[1], heading));
     EXPECT_DOUBLE_EQ(heading, 1.0);
+}
+
+TEST(NavWaypointListTest, RemoveMatchesNearestWaypointWithinOneMetre)
+{
+    constexpr int kHomePassword = 741021;
+    Waypoint home(-112.70, 51.46, 0.0, true);
+    ASSERT_TRUE(home.setHome(&home, kHomePassword));
+
+    ListOfWaypoints route;
+    route.add(new Waypoint(static_cast<double>(0.1f), static_cast<double>(30.3f)));   // as stored from a float32 add
+    route.add(new Waypoint(0.6, 30.3));
+    route.add(new Waypoint(50.0, 50.0));
+
+    EXPECT_FALSE(route.removePoint(5.0, 5.0));          // nothing within 1 m: list unchanged
+    EXPECT_TRUE(route.removePoint(0.1, 30.3));          // float64 request, used to miss the float32-stored point
+    ASSERT_NE(route.getHead(), nullptr);
+    EXPECT_NEAR(route.getHead()->point->getX(), 0.6, 1e-9);   // the nearer of the two candidates was removed
+
+    auto geo = Waypoint::local_To_GeodeticApprox(50.0, 50.0);  // {latitude, longitude}
+    EXPECT_TRUE(route.removeGeodeticPoint(geo[0], geo[1]));
+    EXPECT_EQ(route.getHead(), route.getTail());        // only (0.6, 30.3) left
 }
