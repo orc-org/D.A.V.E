@@ -3,6 +3,7 @@ import math
 import os
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, NavSatFix, JointState
 from geometry_msgs.msg import Vector3, Twist, TransformStamped
@@ -39,6 +40,15 @@ def load_wheel_radius_from_config(default: float = 0.15, config_path: str = None
     return float(default)
 
 
+def check_param(name: str, value, positive: bool = False) -> float:
+    """Return value as float, or raise ValueError so a bad config stops the node at startup instead of
+    running on a guessed value. Requires a finite value, and > 0 when positive is set."""
+    value = float(value)
+    if not math.isfinite(value) or (positive and value <= 0.0):
+        raise ValueError(f'{name} must be finite{" and > 0" if positive else ""}, got {value}')
+    return value
+
+
 def wrap_angle_rad(angle: float) -> float:
     """Wrap angle in radians to [-pi, pi]."""
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
@@ -58,8 +68,13 @@ def wgs84_enu_offset(lat_deg: float, lon_deg: float, lat0_deg: float, lon0_deg: 
 
 def joseph_update(x: np.ndarray, P: np.ndarray, H: np.ndarray, y: np.ndarray, R: np.ndarray, wrap_angle_idx=None):
     """Apply EKF update using the symmetric Joseph covariance form to preserve PSD guarantees."""
+    if not np.all(np.isfinite(y)):
+        return x.copy(), P.copy()
     S = H @ P @ H.T + R
-    K = P @ H.T @ np.linalg.inv(S)
+    try:
+        K = np.linalg.solve(S, H @ P).T
+    except np.linalg.LinAlgError:
+        return x.copy(), P.copy()
     x_new = x + K @ y
     if wrap_angle_idx is not None:
         x_new[wrap_angle_idx] = wrap_angle_rad(float(x_new[wrap_angle_idx]))
@@ -97,12 +112,17 @@ def predict_unicycle_state(x: np.ndarray, P: np.ndarray, Q: np.ndarray, dt: floa
 def compute_wheel_forward_omega(names, velocities):
     """Compute balanced forward wheel angular speed (rad/s), requiring both L and R sides when named."""
     if names and len(names) == len(velocities):
+        has_wheel_names = any('wheel' in n.lower() for n in names)
         left_vals = []
         right_vals = []
         for name, val in zip(names, velocities):
             if not math.isfinite(val):
                 continue
             lname = name.lower()
+            if 'finger' in lname or 'gripper' in lname or 'arm' in lname:
+                continue
+            if has_wheel_names and 'wheel' not in lname:
+                continue
             if 'left' in lname:
                 left_vals.append(float(val))
             elif 'right' in lname:
@@ -172,23 +192,26 @@ class RoverEKFNode(Node):
         self.publish_tf = bool(self.get_parameter('publish_tf').value)
         # Measured wheel speed from vesc_can_driver_node (/wheel_states, wheel rad/s from VESC ERPM) is
         # preferred over the commands whenever it is fresh. Defaults to rover_description/config/physical_params.yaml
-        # (0.15 m) to stay aligned with vesc_can_driver_node unless overridden via ROS parameter.
+        # to stay aligned with vesc_can_driver_node unless overridden via ROS parameter. No hard-coded fallback:
+        # if the file can't be read and no wheel_radius is passed, the node refuses to start.
         self.declare_parameter('topic_wheel_states', '/wheel_states')
-        default_wheel_radius = load_wheel_radius_from_config(default=0.15, logger=self.get_logger())
+        default_wheel_radius = load_wheel_radius_from_config(default=float('nan'), logger=self.get_logger())
         self.declare_parameter('wheel_radius', default_wheel_radius)
-        self.wheel_radius = float(self.get_parameter('wheel_radius').value)
+        self.wheel_radius = check_param('wheel_radius', self.get_parameter('wheel_radius').value, positive=True)
         # /cmd_vel is a command, not a measurement, and was fused in addition to /motor/* (double counting)
         self.declare_parameter('fuse_cmd_vel', False)
         # Local frame origin. NaN = the first GPS fix. Set it to NAVnode's home waypoint so both share a frame.
         self.declare_parameter('datum_latitude', float('nan'))
         self.declare_parameter('datum_longitude', float('nan'))
-        self.imu_yaw_offset = math.radians(float(self.get_parameter('imu_yaw_offset_deg').value))
-        self.speed_per_command = float(self.get_parameter('speed_per_motor_command').value)
+        self.imu_yaw_offset = math.radians(
+            check_param('imu_yaw_offset_deg', self.get_parameter('imu_yaw_offset_deg').value))
+        self.speed_per_command = check_param(
+            'speed_per_motor_command', self.get_parameter('speed_per_motor_command').value, positive=True)
         self.fuse_cmd_vel = bool(self.get_parameter('fuse_cmd_vel').value)
         datum_lat = float(self.get_parameter('datum_latitude').value)
         datum_lon = float(self.get_parameter('datum_longitude').value)
 
-        self.freq = float(self.get_parameter('frequency').value)
+        self.freq = check_param('frequency', self.get_parameter('frequency').value, positive=True)
         self.dt = 1.0 / max(self.freq, 1.0)
         self.topic_imu_euler = str(self.get_parameter('topic_imu_euler').value)
         self.topic_imu_raw = str(self.get_parameter('topic_imu_raw').value)
@@ -322,7 +345,7 @@ class RoverEKFNode(Node):
             return
         H = np.array([[0.0, 0.0, 0.0, 0.0, 1.0]])
         y = np.array([float(omega_z)]) - H @ self.x
-        self.x, self.P = joseph_update(self.x, self.P, H, y, self.R_imu[1:2, 1:2])
+        self.x, self.P = joseph_update(self.x, self.P, H, y, self.R_imu[1:2, 1:2], wrap_angle_idx=2)
 
     def cmd_vel_callback(self, msg: Twist):
         """Measurement update from linear velocity command or wheel odometry."""
@@ -337,7 +360,7 @@ class RoverEKFNode(Node):
             R = self.R_wheel
         H = np.array([[0.0, 0.0, 0.0, 1.0, 0.0]])
         y = np.array([float(v_wheel)]) - H @ self.x
-        self.x, self.P = joseph_update(self.x, self.P, H, y, R)
+        self.x, self.P = joseph_update(self.x, self.P, H, y, R, wrap_angle_idx=2)
 
     def gps_fix_callback(self, msg: NavSatFix):
         """Measurement update for absolute GPS Position."""
@@ -368,7 +391,7 @@ class RoverEKFNode(Node):
             var_e, var_n = msg.position_covariance[0], msg.position_covariance[4]
             if var_e > 0.0 and var_n > 0.0 and np.isfinite(var_e) and np.isfinite(var_n):
                 R = np.diag([var_e, var_n])
-        self.x, self.P = joseph_update(self.x, self.P, H, y, R)
+        self.x, self.P = joseph_update(self.x, self.P, H, y, R, wrap_angle_idx=2)
 
     def timer_ekf_loop(self):
         """EKF Prediction Step, synchronous wheel measurement update, and state publication."""
@@ -454,12 +477,11 @@ def main(args=None):
     node = RoverEKFNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        node.get_logger().info("Rover EKF Node stopped cleanly.")
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
