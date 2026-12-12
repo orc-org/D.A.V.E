@@ -54,15 +54,21 @@ optional launch arguments:
 * `use_rviz:=false` - disable rviz GUI
 * `use_drive_node:=false` - disable drive_node (allows `sim_drive_bridge.py` to subscribe to `/cmd_vel` directly)
 * `use_sim_stack:=true` - also launch `sim_sensor_bridge.py`, `rover_ekf` (`publish_tf:=false`), and `NAVnode` (`use_gps_fix_topic:=true`)
+* `enable_lidar:=true|false` - toggle simulated 3D LiDAR and `/lidar/points` bridge
+* `enable_imu:=true|false` - toggle simulated LiDAR IMU and `/lidar/imu` bridge
+* `enable_camera:=true|false` - toggle simulated RGB-D camera and `/camera/*` bridges
+* `publish_odom_tf:=true|false` - toggle Gazebo `DiffDrive` `odom -> base_footprint` TF bridge (automatically set to `false` by `start_sim_system.sh` when a SLAM backend is active)
 * `gz_flags:='-r -s --headless-rendering'` - run Gazebo server headlessly without a GUI window
-* `world:=<path>` - use a custom modern gazebo sdf world file (e.g. `worlds/slam_yard.sdf`)
+* `world:=<preset|path>` - world preset name (`empty`, `slam_yard`) or path to a custom `.sdf` file
 
-### option 2: full system (simulation + web dashboard)
+### option 2: full system (simulation + optional SLAM + web dashboard)
 
-from the project root, launch everything together with one script:
+from the project root, launch interactively (prompts for world, SLAM backend, and sensors) or pass args directly:
 
 ```bash
 ./start_sim_system.sh
+# non-interactive example:
+./start_sim_system.sh --slam fast_lio world:=slam_yard enable_camera:=false
 ```
 
 this starts:
