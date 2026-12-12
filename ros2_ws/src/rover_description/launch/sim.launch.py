@@ -1,14 +1,42 @@
 import os
+import xml.etree.ElementTree as ET
 import xacro
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _as_bool(value: str) -> bool:
+    return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _resolve_world(pkg_share: str, value: str) -> str:
+    expanded = os.path.expanduser(value)
+    if os.path.isfile(expanded):
+        return os.path.abspath(expanded)
+    worlds_dir = os.path.join(pkg_share, 'worlds')
+    for name in (value, f'{value}.sdf'):
+        candidate = os.path.join(worlds_dir, name)
+        if os.path.isfile(candidate):
+            return candidate
+    raise RuntimeError(f"world '{value}' not found in {worlds_dir}")
+
+
+def _world_name(sdf_path: str) -> str:
+    try:
+        root = ET.parse(sdf_path).getroot()
+        elem = root if root.tag == 'world' else root.find('world')
+        if elem is not None and elem.attrib.get('name'):
+            return elem.attrib['name']
+    except (ET.ParseError, OSError):
+        pass
+    return 'default'
 
 
 def generate_launch_description():
@@ -26,95 +54,95 @@ def generate_launch_description():
     use_drive_node = LaunchConfiguration('use_drive_node')
     use_sim_stack = LaunchConfiguration('use_sim_stack')
     use_sim_time = LaunchConfiguration('use_sim_time')
-    world = LaunchConfiguration('world')
-    gz_flags = LaunchConfiguration('gz_flags')
 
     # default world path (sdf for modern gazebo)
     default_world_path = os.path.join(pkg_rover_description, 'worlds', 'empty.sdf')
 
-    # path to xacro file and processing into urdf string
-    xacro_path = os.path.join(pkg_rover_description, 'urdf', 'rover.urdf.xacro')
-    robot_description_raw = xacro.process_file(xacro_path).toxml()
-
     # path to rviz config
     rviz_config_path = os.path.join(pkg_rover_description, 'rviz', 'default.rviz')
 
-    # start modern gazebo (gz_sim) with the world unpaused (-r)
-    gz_sim = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py')
-        ),
-        # gz_flags: '-r' runs with the GUI; use '-r -s --headless-rendering' for a server-only run
-        # (no window), which is how the sensors are tested without a display
-        launch_arguments={'gz_args': [gz_flags, ' ', world]}.items()
-    )
+    def dynamic_sim_nodes(context):
+        sim_time = _as_bool(LaunchConfiguration('use_sim_time').perform(context))
+        en_lidar = _as_bool(LaunchConfiguration('enable_lidar').perform(context))
+        en_imu = _as_bool(LaunchConfiguration('enable_imu').perform(context))
+        en_camera = _as_bool(LaunchConfiguration('enable_camera').perform(context))
+        gz_flags_val = LaunchConfiguration('gz_flags').perform(context).strip()
+        world_path = _resolve_world(pkg_rover_description, LaunchConfiguration('world').perform(context).strip())
+        w_name = _world_name(world_path)
 
-    # publish robot state and tf
-    robot_state_publisher = Node(
-        package='robot_state_publisher',
-        executable='robot_state_publisher',
-        name='robot_state_publisher',
-        output='screen',
-        parameters=[{
-            'robot_description': robot_description_raw,
-            'use_sim_time': use_sim_time
-        }]
-    )
+        # expand xacro with requested sensor toggles
+        xacro_path = os.path.join(pkg_rover_description, 'urdf', 'rover.urdf.xacro')
+        robot_description_raw = xacro.process_file(
+            xacro_path,
+            mappings={
+                'enable_lidar': 'true' if en_lidar else 'false',
+                'enable_imu': 'true' if en_imu else 'false',
+                'enable_camera': 'true' if en_camera else 'false',
+            },
+        ).toxml()
 
-    # spawn entity in modern gazebo
-    spawn_entity = Node(
-        package='ros_gz_sim',
-        executable='create',
-        arguments=[
-            '-string', robot_description_raw,
-            '-name', 'dave_rover',
-            '-z', '0.25'
-        ],
-        output='screen'
-    )
-
-    # modern gazebo to ros 2 communication bridge
-    # maps gazebo transport messages to standard ros 2 message types
-    ros_gz_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        arguments=[
-            # ros to gazebo: velocity commands
+        gt_topic = f'/world/{w_name}/pose/info'
+        bridge_args = [
             '/cmd_vel_sim@geometry_msgs/msg/Twist]ignition.msgs.Twist',
-            # gazebo to ros: odometry, clock, transforms, joint states
             '/odom@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
             '/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
             '/tf@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
             '/joint_states@sensor_msgs/msg/JointState[ignition.msgs.Model',
-            # simulated perception sensors (urdf/sensors.xacro), renamed to the SLAM sensor contract
-            '/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked',
-            '/lidar/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU',
-            '/camera/image@sensor_msgs/msg/Image[ignition.msgs.Image',
-            '/camera/depth_image@sensor_msgs/msg/Image[ignition.msgs.Image',
-            '/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
-            # simulator ground truth: the true pose of every model (not the wheel odometry)
-            '/world/default/pose/info@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
-        ],
-        # the rgbd camera publishes colour, depth and one camera_info; the contract has separate names
-        remappings=[
-            ('/camera/image', '/camera/color/image'),
-            ('/camera/depth_image', '/camera/depth/image'),
-            ('/camera/camera_info', '/camera/color/camera_info'),
-            ('/world/default/pose/info', '/sim/ground_truth_poses'),
-        ],
-        output='screen'
-    )
+            f'{gt_topic}@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
+        ]
+        bridge_remaps = [(gt_topic, '/sim/ground_truth_poses')]
+        if en_lidar:
+            bridge_args.append('/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked')
+        if en_imu:
+            bridge_args.append('/lidar/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU')
+        if en_camera:
+            bridge_args.extend([
+                '/camera/image@sensor_msgs/msg/Image[ignition.msgs.Image',
+                '/camera/depth_image@sensor_msgs/msg/Image[ignition.msgs.Image',
+                '/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
+            ])
+            bridge_remaps.extend([
+                ('/camera/image', '/camera/color/image'),
+                ('/camera/depth_image', '/camera/depth/image'),
+                ('/camera/camera_info', '/camera/color/camera_info'),
+            ])
 
-    # the depth image shares the colour camera's intrinsics (same rgbd sensor), so the same Gazebo
-    # camera_info is bridged a second time under the depth name (avoids a topic_tools dependency)
-    depth_info_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        name='depth_info_bridge',
-        arguments=['/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo'],
-        remappings=[('/camera/camera_info', '/camera/depth/camera_info')],
-        output='screen'
-    )
+        actions = [
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py')),
+                launch_arguments={'gz_args': f'{gz_flags_val} {world_path}'.strip()}.items(),
+            ),
+            Node(
+                package='robot_state_publisher',
+                executable='robot_state_publisher',
+                name='robot_state_publisher',
+                output='screen',
+                parameters=[{'robot_description': robot_description_raw, 'use_sim_time': sim_time}],
+            ),
+            Node(
+                package='ros_gz_sim',
+                executable='create',
+                arguments=['-string', robot_description_raw, '-name', 'dave_rover', '-z', '0.25'],
+                output='screen',
+            ),
+            Node(
+                package='ros_gz_bridge',
+                executable='parameter_bridge',
+                arguments=bridge_args,
+                remappings=bridge_remaps,
+                output='screen',
+            ),
+        ]
+        if en_camera:
+            actions.append(Node(
+                package='ros_gz_bridge',
+                executable='parameter_bridge',
+                name='depth_info_bridge',
+                arguments=['/camera/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo'],
+                remappings=[('/camera/camera_info', '/camera/depth/camera_info')],
+                output='screen',
+            ))
+        return actions
 
     # rviz2 visualization
     rviz_node = Node(
@@ -223,17 +251,16 @@ def generate_launch_description():
             default_value='-r',
             description="Gazebo flags: '-r' (GUI) or '-r -s --headless-rendering' (server only)"
         ),
+        DeclareLaunchArgument('enable_lidar', default_value='true', description='Enable simulated 3D LiDAR'),
+        DeclareLaunchArgument('enable_imu', default_value='true', description='Enable simulated LiDAR IMU'),
+        DeclareLaunchArgument('enable_camera', default_value='true', description='Enable simulated RGB-D camera'),
         DeclareLaunchArgument(
             'world',
             default_value=default_world_path,
-            description='Path to Modern Gazebo SDF world file'
+            description='World preset name in worlds/ (e.g. empty, slam_yard) or path to SDF file'
         ),
 
-        gz_sim,
-        robot_state_publisher,
-        spawn_entity,
-        ros_gz_bridge,
-        depth_info_bridge,
+        OpaqueFunction(function=dynamic_sim_nodes),
         rviz_node,
         drive_node,
         sim_drive_bridge,
