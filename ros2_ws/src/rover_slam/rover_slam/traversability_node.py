@@ -1,0 +1,341 @@
+"""Layer 2 2.5D terrain traversability mapper publishing nav_msgs/OccupancyGrid."""
+
+from collections import deque
+import math
+from typing import Optional, Tuple
+
+import numpy as np
+
+from rover_slam.slam_odom_bridge import quat_to_rot
+
+
+class ElevationTraversabilityMap:
+    """Rolling 2.5D elevation grid scoring slope, step height, and roughness."""
+
+    def __init__(
+        self,
+        cell_size_m: float = 0.30, size_x_m: float = 36.0, size_y_m: float = 36.0,
+        min_points_per_cell: int = 1, max_hits_per_cell: float = 20.0,
+        free_slope_deg: float = 5.0, max_slope_deg: float = 22.0,
+        max_step_m: float = 0.22, max_roughness_m: float = 0.08,
+        self_filter_x_m: float = 0.50, self_filter_y_m: float = 0.45, self_filter_z_m: float = 0.90,
+    ):
+        self.cs = float(cell_size_m)  # side length of one square grid tile (m)
+        self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
+        self.ny = max(4, int(round(size_y_m / self.cs)))  # grid height in tiles along y
+        self.min_points = max(1, int(min_points_per_cell))  # min hits before a tile leaves unknown (-1)
+        self.max_hits = max(1.0, float(max_hits_per_cell))  # rolling hit-count cap (temporal memory window)
+        self.free_slope_deg = float(free_slope_deg)  # slopes below this score 0 (free)
+        self.max_slope_deg = max(self.free_slope_deg + 1.0, float(max_slope_deg))  # slopes at/above this score 100 (lethal)
+        self.max_step_m = float(max_step_m)  # vertical step or single-tile height span cutoff for lethal (m)
+        self.max_roughness_m = max(1e-3, float(max_roughness_m))  # height std-dev cutoff for lethal rubble (m)
+        # chassis self-mask half-extents (x, y) and height cap (z)
+        self.self_x, self.self_y, self.self_z = float(self_filter_x_m), float(self_filter_y_m), float(self_filter_z_m)
+        self.origin_x: Optional[float] = None  # world x of the grid's bottom-left corner (snapped to cell_size_m)
+        self.origin_y: Optional[float] = None  # world y of the grid's bottom-left corner (snapped to cell_size_m)
+        self._reset_arrays()
+
+    def _reset_arrays(self):
+        shape = (self.ny, self.nx)
+        self.hits = np.zeros(shape, dtype=np.float32)
+        self.z_mean = np.zeros(shape, dtype=np.float32)
+        self.z_sq_mean = np.zeros(shape, dtype=np.float32)
+        self.z_min = np.full(shape, np.inf, dtype=np.float32)
+        self.z_max = np.full(shape, -np.inf, dtype=np.float32)
+
+    def _recenter(self, rx: float, ry: float):
+        # snap grid origin to cell multiples so cells stay aligned while rolling
+        new_ox = math.floor((rx - 0.5 * self.nx * self.cs) / self.cs) * self.cs
+        new_oy = math.floor((ry - 0.5 * self.ny * self.cs) / self.cs) * self.cs
+        if self.origin_x is None or self.origin_y is None:
+            self.origin_x, self.origin_y = new_ox, new_oy
+            return
+
+        dx = int(round((new_ox - self.origin_x) / self.cs))
+        dy = int(round((new_oy - self.origin_y) / self.cs))
+        if dx == 0 and dy == 0:
+            return
+        self.origin_x, self.origin_y = new_ox, new_oy
+
+        if abs(dx) >= self.nx or abs(dy) >= self.ny:
+            self._reset_arrays()
+            return
+
+        src_x0, src_x1 = max(0, dx), min(self.nx, self.nx + dx)
+        dst_x0, dst_x1 = max(0, -dx), min(self.nx, self.nx - dx)
+        src_y0, src_y1 = max(0, dy), min(self.ny, self.ny + dy)
+        dst_y0, dst_y1 = max(0, -dy), min(self.ny, self.ny - dy)
+
+        for name, fill in (('hits', 0.0), ('z_mean', 0.0), ('z_sq_mean', 0.0), ('z_min', np.inf), ('z_max', -np.inf)):
+            old = getattr(self, name)
+            fresh = np.full((self.ny, self.nx), fill, dtype=np.float32)
+            fresh[dst_y0:dst_y1, dst_x0:dst_x1] = old[src_y0:src_y1, src_x0:src_x1]
+            setattr(self, name, fresh)
+
+    def update(self, pts_xyz: np.ndarray, robot_xyz: Tuple[float, float, float]):
+        """Ingest Nx3 points in the map/odom frame and update rolling cell stats."""
+        rx, ry, rz = robot_xyz
+        self._recenter(rx, ry)
+        if pts_xyz.size == 0:
+            return
+
+        pts = np.asarray(pts_xyz, dtype=np.float64)
+        pts = pts[np.all(np.isfinite(pts), axis=1)]
+        if pts.shape[0] == 0:
+            return
+        # mask out points belonging to the rover's own chassis footprint
+        in_self = (
+            (np.abs(pts[:, 0] - rx) <= self.self_x)
+            & (np.abs(pts[:, 1] - ry) <= self.self_y)
+            & (pts[:, 2] <= rz + self.self_z)
+        )
+        pts = pts[~in_self]
+        if pts.shape[0] == 0:
+            return
+
+        gx = np.floor((pts[:, 0] - self.origin_x) / self.cs).astype(np.int32) # gx = grid tile index per point
+        gy = np.floor((pts[:, 1] - self.origin_y) / self.cs).astype(np.int32)
+        in_grid = (gx >= 0) & (gx < self.nx) & (gy >= 0) & (gy < self.ny)
+        if not np.any(in_grid):
+            return
+
+        flat = gy[in_grid] * self.nx + gx[in_grid] # store each lidar point in a list representing which tile it's in
+        z = pts[in_grid, 2]
+        n_cells = self.ny * self.nx
+
+        scan_n = np.bincount(flat, minlength=n_cells).astype(np.float32)
+        touched = scan_n > 0
+        scan_sum = np.bincount(flat, weights=z, minlength=n_cells).astype(np.float32) # per-tile totals
+        scan_sq = np.bincount(flat, weights=z * z, minlength=n_cells).astype(np.float32)
+        scan_min = np.full(n_cells, np.inf, dtype=np.float32)
+        scan_max = np.full(n_cells, -np.inf, dtype=np.float32)
+        np.minimum.at(scan_min, flat, z.astype(np.float32))
+        np.maximum.at(scan_max, flat, z.astype(np.float32))
+
+        hits_f, zm_f, zsq_f = self.hits.ravel(), self.z_mean.ravel(), self.z_sq_mean.ravel()
+        zmin_f, zmax_f = self.z_min.ravel(), self.z_max.ravel()
+
+        w_old = np.minimum(hits_f[touched], self.max_hits)
+        w_new = scan_n[touched]
+        w_tot = w_old + w_new
+        old_h = hits_f[touched] > 0
+        zm_f[touched] = (w_old * zm_f[touched] + scan_sum[touched]) / w_tot
+        zsq_f[touched] = (w_old * zsq_f[touched] + scan_sq[touched]) / w_tot
+        # expand min/max immediately on new extremes, but relax gently on repeated scans so
+        # transient tilt glitches or SLAM vertical drift heal back to free instead of latching
+        zmin_cur = np.where(old_h, zmin_f[touched], scan_min[touched])
+        zmax_cur = np.where(old_h, zmax_f[touched], scan_max[touched])
+        zmin_f[touched] = np.where(
+            scan_min[touched] < zmin_cur, scan_min[touched], (w_old * zmin_cur + w_new * scan_min[touched]) / w_tot
+        )
+        zmax_f[touched] = np.where(
+            scan_max[touched] > zmax_cur, scan_max[touched], (w_old * zmax_cur + w_new * scan_max[touched]) / w_tot
+        )
+        hits_f[touched] = np.minimum(w_tot, self.max_hits)
+
+    def compute_occupancy(self) -> np.ndarray:
+        """Compute OccupancyGrid int8 values: -1 unknown, 0 free, 1-99 cost, 100 lethal."""
+        valid = self.hits >= self.min_points
+        z = self.z_mean
+        # internal cell vertical span catches walls, poles, and sheer ledges within one cell
+        cell_span = np.where(valid, self.z_max - self.z_min, 0.0)
+        is_wall = valid & (cell_span >= self.max_step_m)
+
+        # local surface gradient along x and y using the nearest non-wall neighbor up to 4 cells
+        # away (bridges sparse far-range LiDAR rings on hills without bleeding walls onto flat ground)
+        def _axis_grad_and_step(arr_z: np.ndarray, arr_v: np.ndarray, axis: int):
+            g, has_g, step = np.zeros_like(arr_z), np.zeros_like(arr_v), np.zeros_like(arr_z)
+            smooth = arr_v & ~is_wall
+            for k in range(1, 5): 
+                dist = k * self.cs
+                sl_a = (slice(None), slice(None, -k)) if axis == 1 else (slice(None, -k), slice(None)) # pair every tile with another tile exactly k tiles away
+                sl_b = (slice(None), slice(k, None)) if axis == 1 else (slice(k, None), slice(None))
+                dz_p = arr_z[sl_b] - arr_z[sl_a] # change in height from a to b
+                # 1-cell vertical step flags the higher cell (wall/curb or cliff lip), keeping flat floor clean
+                if k == 1:
+                    pair_all = arr_v[sl_a] & arr_v[sl_b]
+                    sa = np.zeros_like(arr_z); sa[sl_a] = np.where(pair_all & (dz_p < 0), -dz_p, 0.0)
+                    sb = np.zeros_like(arr_z); sb[sl_b] = np.where(pair_all & (dz_p > 0), dz_p, 0.0)
+                    step = np.maximum(sa, sb)
+                # ignore wall cells and sheer steps when estimating smooth ground slope
+                pair = smooth[sl_a] & smooth[sl_b] & (np.abs(dz_p) < (self.max_step_m if k == 1 else np.inf))
+                vp = np.zeros_like(arr_v); vp[sl_a] = pair
+                vm = np.zeros_like(arr_v); vm[sl_b] = pair
+                dzp = np.zeros_like(arr_z); dzp[sl_a] = dz_p
+                dzm = np.zeros_like(arr_z); dzm[sl_b] = dz_p
+                both = vp & vm
+                g_k = np.zeros_like(arr_z)
+                g_k[vp & ~both] = dzp[vp & ~both] / dist
+                g_k[vm & ~both] = dzm[vm & ~both] / dist
+                g_k[both] = 0.5 * (dzp[both] + dzm[both]) / dist
+                g[(vp | vm) & ~has_g] = g_k[(vp | vm) & ~has_g]
+                has_g |= (vp | vm)
+            return g, has_g, step
+
+        gx, has_gx, step_x = _axis_grad_and_step(z, valid, axis=1)
+        gy, has_gy, step_y = _axis_grad_and_step(z, valid, axis=0)
+        slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+        max_dz = np.maximum(step_x, step_y)
+
+        # height roughness residual (subtract expected smooth-slope variance across one cell)
+        raw_var = np.maximum(0.0, self.z_sq_mean - z * z)
+        slope_var = ((self.cs * np.hypot(gx, gy)) ** 2) / 12.0
+        roughness = np.sqrt(np.maximum(0.0, raw_var - slope_var))
+
+        slope_cost = 99.0 * np.clip(
+            (slope_deg - self.free_slope_deg) / (self.max_slope_deg - self.free_slope_deg), 0.0, 1.0
+        )
+        # ignore sub-25% roughness floor caused by normal LiDAR range noise on flat ground
+        rough_free = 0.25 * self.max_roughness_m
+        rough_cost = 99.0 * np.clip((roughness - rough_free) / (self.max_roughness_m - rough_free), 0.0, 1.0)
+        cost = np.clip(np.rint(np.maximum(slope_cost, rough_cost)), 0, 99).astype(np.int8)
+
+        lethal = (
+            (slope_deg >= self.max_slope_deg) | (max_dz >= self.max_step_m)
+            | (cell_span >= self.max_step_m) | (roughness >= self.max_roughness_m)
+        )
+        cost[lethal] = 100
+
+        # require neighbors along both axes before marking a cell traversable so 1-cell contour
+        # lines on walls or bluffs are never misclassified as flat; lethal cells always publish
+        classified = valid & ((has_gx & has_gy) | lethal)
+        grid = np.full((self.ny, self.nx), -1, dtype=np.int8)
+        grid[classified] = cost[classified]
+        return grid
+
+
+def read_xyz_from_pointcloud2(msg) -> np.ndarray:
+    """Extract Nx3 float64 XYZ points from a sensor_msgs/PointCloud2 message."""
+    n = int(msg.width) * int(msg.height)
+    if n <= 0 or msg.point_step <= 0:
+        return np.empty((0, 3), dtype=np.float64)
+    offsets = {f.name: f.offset for f in msg.fields if f.name in ('x', 'y', 'z')}
+    if len(offsets) < 3:
+        return np.empty((0, 3), dtype=np.float64)
+    dtype = np.dtype('>f4' if msg.is_bigendian else '<f4')
+    raw = bytes(msg.data)
+    count = min(n, len(raw) // msg.point_step)
+    pts = np.empty((count, 3), dtype=np.float64)
+    for col, axis in enumerate(('x', 'y', 'z')):
+        pts[:, col] = np.ndarray(
+            shape=(count,), dtype=dtype, buffer=raw, offset=offsets[axis], strides=(msg.point_step,)
+        )
+    return pts
+
+
+def main(args=None):
+    import rclpy
+    from nav_msgs.msg import OccupancyGrid
+    from rclpy.executors import ExternalShutdownException
+    from rclpy.node import Node
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+    from rclpy.time import Time
+    from sensor_msgs.msg import PointCloud2
+    from tf2_ros import Buffer, TransformListener
+
+    class TraversabilityNode(Node):
+        def __init__(self):
+            super().__init__('traversability_node')
+            for k, v in (
+                ('cloud_topic', '/lidar/points'), ('output_topic', '/terrain/traversability'),
+                ('odom_frame', 'odom'), ('base_frame', 'base_footprint'), ('publish_rate_hz', 4.0),
+            ):
+                self.declare_parameter(k, v)
+            map_defaults = {
+                'cell_size_m': 0.30, 'size_x_m': 36.0, 'size_y_m': 36.0,
+                'min_points_per_cell': 1, 'max_hits_per_cell': 20.0,
+                'free_slope_deg': 5.0, 'max_slope_deg': 22.0,
+                'max_step_m': 0.22, 'max_roughness_m': 0.08,
+                'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
+            }
+            for k, v in map_defaults.items():
+                self.declare_parameter(k, v)
+
+            self.odom_frame = self.get_parameter('odom_frame').value
+            self.base_frame = self.get_parameter('base_frame').value
+            self.tmap = ElevationTraversabilityMap(**{k: self.get_parameter(k).value for k in map_defaults})
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+            self.pending: deque = deque(maxlen=4)
+            self.has_data, self.last_stamp = False, None
+
+            # transient-local QoS works for both RViz Map display and Nav2 StaticLayer
+            map_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.grid_pub = self.create_publisher(OccupancyGrid, self.get_parameter('output_topic').value, map_qos)
+            self.create_subscription(PointCloud2, self.get_parameter('cloud_topic').value, self._on_cloud, qos_profile_sensor_data)
+            self.create_timer(1.0 / max(0.5, float(self.get_parameter('publish_rate_hz').value)), self._publish_grid)
+
+        def _lookup_se3(self, target: str, source: str, stamp: Time):
+            if not source or source == target:
+                return np.zeros(3), np.eye(3)
+            tf = self.tf_buffer.lookup_transform(target, source, stamp)
+            tr, q = tf.transform.translation, tf.transform.rotation
+            rot = quat_to_rot([q.x, q.y, q.z, q.w])
+            return None if rot is None else (np.array([tr.x, tr.y, tr.z], dtype=np.float64), rot)
+
+        def _on_cloud(self, msg: PointCloud2):
+            self.pending.append(msg)
+            self._drain_pending()
+
+        def _drain_pending(self):
+            # match each scan to its exact timestamped TF so rapid pitch/roll on hills never smears points
+            still_waiting = deque(maxlen=self.pending.maxlen)
+            while self.pending:
+                msg = self.pending.popleft()
+                stamp, cframe = Time.from_msg(msg.header.stamp), msg.header.frame_id
+                have_cloud = (not cframe) or (cframe == self.odom_frame) or self.tf_buffer.can_transform(self.odom_frame, cframe, stamp)
+                have_base = (self.base_frame == self.odom_frame) or self.tf_buffer.can_transform(self.odom_frame, self.base_frame, stamp)
+                if not (have_cloud and have_base):
+                    still_waiting.append(msg)
+                    continue
+                try:
+                    cloud_tf = self._lookup_se3(self.odom_frame, cframe, stamp)
+                    base_tf = self._lookup_se3(self.odom_frame, self.base_frame, stamp)
+                except Exception as exc:
+                    self.get_logger().warn(f'TF lookup failed ({self.odom_frame} -> {cframe}): {exc}', throttle_duration_sec=2.0)
+                    continue
+                if cloud_tf is None or base_tf is None:
+                    continue
+                pts = read_xyz_from_pointcloud2(msg)
+                pts = pts[np.all(np.isfinite(pts), axis=1)] if pts.shape[0] > 0 else pts
+                if pts.shape[0] == 0:
+                    continue
+                t_c, r_c = cloud_tf
+                t_b, _ = base_tf
+                self.tmap.update((pts @ r_c.T) + t_c, (float(t_b[0]), float(t_b[1]), float(t_b[2])))
+                self.last_stamp, self.has_data = msg.header.stamp, True
+            self.pending = still_waiting
+            if not self.has_data and self.pending:
+                self.get_logger().warn(
+                    f'waiting for timestamped TF ({self.odom_frame} -> {self.pending[0].header.frame_id})',
+                    throttle_duration_sec=2.0,
+                )
+
+        def _publish_grid(self):
+            self._drain_pending()
+            if not self.has_data or self.tmap.origin_x is None:
+                return
+            msg = OccupancyGrid()
+            msg.header.stamp = self.last_stamp if self.last_stamp is not None else self.get_clock().now().to_msg()
+            msg.header.frame_id = self.odom_frame
+            msg.info.resolution = float(self.tmap.cs)
+            msg.info.width, msg.info.height = int(self.tmap.nx), int(self.tmap.ny)
+            msg.info.origin.position.x, msg.info.origin.position.y = float(self.tmap.origin_x), float(self.tmap.origin_y)
+            msg.info.origin.orientation.w = 1.0
+            msg.data = self.tmap.compute_occupancy().ravel().tolist()
+            self.grid_pub.publish(msg)
+
+    rclpy.init(args=args)
+    node = TraversabilityNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
