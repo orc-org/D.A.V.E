@@ -113,6 +113,7 @@ pkill -f "rosapi" 2>/dev/null
 pkill -f "slam_odom_bridge" 2>/dev/null
 pkill -f "traversability_node" 2>/dev/null
 pkill -f "safety_stop" 2>/dev/null
+pkill -f "gnss_map_align" 2>/dev/null
 pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_navigator|lifecycle_manager_navigation" 2>/dev/null
 for bf in "$BACKENDS_DIR"/*.sh; do [ -f "$bf" ] && (source "$bf"; slam_stop); done
 sleep 1
@@ -192,6 +193,13 @@ if [ "$SLAM" != "none" ]; then
             -p use_sim_time:=true > /tmp/slam_safety_stop.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("safety_stop:$!:/tmp/slam_safety_stop.log")
+        # start global GNSS map -> odom TF aligner (identity until valid /gps/fix arrives)
+        gnss_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/gnss_map_align.yaml"
+        ros2 run rover_slam gnss_map_align --ros-args \
+            --params-file "$gnss_cfg" \
+            -p use_sim_time:=true > /tmp/slam_gnss_align.log 2>&1 &
+        SLAM_PIDS+=("$!")
+        SLAM_CHECKS+=("gnss_map_align:$!:/tmp/slam_gnss_align.log")
         if [ "$ENABLE_NAV2" = "true" ]; then
             if ros2 pkg prefix nav2_bt_navigator >/dev/null 2>&1; then
                 ros2 launch rover_slam nav2.launch.py use_sim_time:=true > /tmp/slam_nav2.log 2>&1 &
@@ -230,6 +238,7 @@ cleanup() {
     pkill -f "slam_odom_bridge" 2>/dev/null
     pkill -f "traversability_node" 2>/dev/null
 pkill -f "safety_stop" 2>/dev/null
+pkill -f "gnss_map_align" 2>/dev/null
 pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_navigator|lifecycle_manager_navigation" 2>/dev/null
     pkill -f "ign gazebo" 2>/dev/null
     pkill -f "gz sim" 2>/dev/null
