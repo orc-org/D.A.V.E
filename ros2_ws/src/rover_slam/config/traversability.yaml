@@ -39,9 +39,9 @@ traversability_node:
     max_roughness_m: 0.08
 
     # rover chassis self-mask box around base_footprint (points inside are ignored so the
-    # rover does not map its own body as an obstacle; covers 0.70 x 0.60 m footprint):
+    # rover does not map its own body as an obstacle; padded for diagonal corners + 20 deg hill pitch):
     #   x in [-self_filter_x_m, +self_filter_x_m], y in [-self_filter_y_m, +self_filter_y_m],
     #   z <= base_z + self_filter_z_m
-    self_filter_x_m: 0.50
-    self_filter_y_m: 0.45
+    self_filter_x_m: 0.65
+    self_filter_y_m: 0.65
     self_filter_z_m: 0.90
