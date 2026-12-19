@@ -1,0 +1,63 @@
+import inspect
+import math
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from rover_slam.safety_stop import SafetyStopFilter, tilt_deg_from_quat
+
+
+def _healthy_filter() -> SafetyStopFilter:
+    cfg = Path(__file__).resolve().parents[1] / 'config' / 'safety_stop.yaml'
+    params = yaml.safe_load(cfg.read_text(encoding='utf-8'))['safety_stop']['ros__parameters']
+    keys = [k for k in inspect.signature(SafetyStopFilter.__init__).parameters if k != 'self']
+    filt = SafetyStopFilter(**{k: params[k] for k in keys})
+    filt.update_health(True, now_sec=10.0)
+    # flat ground points well below corridor z_min (-0.35 m)
+    ground = np.array([[0.8, 0.0, -0.55]] * 10)
+    filt.update_lidar(ground, now_sec=10.0)
+    filt.update_tilt([0.0, 0.0, 0.0, 1.0])
+    return filt
+
+
+def test_clear_passes_velocity_through():
+    filt = _healthy_filter()
+    vx, wz, stopped, reason = filt.filter_cmd(0.5, 0.2, now_sec=10.2)
+    assert (vx, wz, stopped, reason) == (0.5, 0.2, False, '')
+
+
+def test_front_and_rear_corridors_gate_directionally():
+    filt = _healthy_filter()
+    front_obs = np.array([[0.75, 0.10, 0.0]] * 6)
+    filt.update_lidar(front_obs, now_sec=10.1)
+    # forward blocked, but turning and reversing out stay allowed
+    assert filt.filter_cmd(0.5, 0.3, now_sec=10.2)[:3] == (0.0, 0.3, True)
+    assert filt.filter_cmd(-0.4, 0.0, now_sec=10.2)[:3] == (-0.4, 0.0, False)
+
+    rear_obs = np.array([[-0.75, -0.10, 0.0]] * 6)
+    filt.update_lidar(rear_obs, now_sec=10.3)
+    assert filt.filter_cmd(-0.4, 0.2, now_sec=10.4)[:3] == (0.0, 0.2, True)
+    assert filt.filter_cmd(0.4, 0.0, now_sec=10.4)[:3] == (0.4, 0.0, False)
+
+
+def test_excessive_tilt_halts_all_motion():
+    filt = _healthy_filter()
+    # 35 deg roll around x-axis exceeds 28 deg cutoff
+    rad = math.radians(35.0)
+    q = [math.sin(rad / 2.0), 0.0, 0.0, math.cos(rad / 2.0)]
+    assert abs(tilt_deg_from_quat(q) - 35.0) < 1e-3
+    filt.update_tilt(q)
+    vx, wz, stopped, reason = filt.filter_cmd(0.5, 0.4, now_sec=10.2)
+    assert (vx, wz, stopped) == (0.0, 0.0, True) and 'tilt' in reason
+
+
+def test_unhealthy_slam_or_stale_lidar_halts_all_motion():
+    filt = _healthy_filter()
+    filt.update_health(False, now_sec=10.2)
+    assert filt.filter_cmd(0.5, 0.3, now_sec=10.3)[:3] == (0.0, 0.0, True)
+
+    filt.update_health(True, now_sec=12.0)
+    # LiDAR was last updated at t=10.0 (> 1.5 s stale)
+    vx, wz, stopped, reason = filt.filter_cmd(0.5, 0.3, now_sec=12.0)
+    assert (vx, wz, stopped) == (0.0, 0.0, True) and 'LiDAR' in reason

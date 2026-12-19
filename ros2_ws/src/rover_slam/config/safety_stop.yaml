@@ -1,0 +1,28 @@
+# runtime parameters for rover_slam/safety_stop
+# after editing this file, run: colcon build --symlink-install --packages-select rover_slam
+safety_stop:
+  ros__parameters:
+    cmd_in_topic: /cmd_vel_nav
+    cmd_out_topic: /cmd_vel
+    cloud_topic: /lidar/points
+    odom_topic: /odom
+    health_topic: /slam/health
+    stop_topic: /safety/stop
+    marker_topic: /safety/corridors
+    lidar_frame: lidar_link
+
+    # front and rear bumper corridor boxes in raw lidar_link frame (zero TF dependency):
+    #     [rear box]   [ rover 0.70x0.60 ]   [front box]
+    #   -1.10..-0.42      -0.35..+0.35       +0.42..+1.10  (x, meters)
+    #   half-width: +-0.38 m (y); height: -0.35..+0.45 m (z; ground sits at ~-0.55 m)
+    corridor_x_min_m: 0.42
+    corridor_x_max_m: 1.10
+    corridor_half_y_m: 0.38
+    corridor_z_min_m: -0.35
+    corridor_z_max_m: 0.45
+    min_obstacle_points: 5
+
+    # hard stop limits (zeros both linear and angular velocity)
+    max_tilt_deg: 28.0
+    lidar_timeout_sec: 1.5
+    health_timeout_sec: 2.0
