@@ -3,7 +3,7 @@
 bt_navigator:
   ros__parameters:
     use_sim_time: true
-    global_frame: odom
+    global_frame: map
     robot_base_frame: base_footprint
     odom_topic: /odom/slam
     bt_loop_duration: 20
@@ -99,10 +99,10 @@ global_costmap:
   global_costmap:
     ros__parameters:
       use_sim_time: true
-      update_frequency: 2.0
+      update_frequency: 1.0
       publish_frequency: 1.0
       always_send_full_costmap: true
-      global_frame: odom
+      global_frame: map
       robot_base_frame: base_footprint
       transform_tolerance: 0.5
       resolution: 0.30
@@ -113,7 +113,7 @@ global_costmap:
       plugins: ["static_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
-        map_topic: /terrain/traversability
+        map_topic: /terrain/traversability_global
         map_subscribe_transient_local: true
         subscribe_to_updates: false
         # keep continuous 1..99 slope costs instead of flattening to free/lethal only

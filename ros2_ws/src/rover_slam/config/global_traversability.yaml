@@ -1,0 +1,22 @@
+# persistent map-frame traversability config for long back-and-forth Nav2 missions (PR 8)
+# launched as global_traversability_node; locks a 150 m x 150 m grid in map (ENU) at 1 Hz
+global_traversability_node:
+  ros__parameters:
+    cloud_topic: /lidar/points
+    output_topic: /terrain/traversability_global
+    odom_frame: map
+    base_frame: base_footprint
+    publish_rate_hz: 1.0
+    cell_size_m: 0.30
+    size_x_m: 150.0
+    size_y_m: 150.0
+    rolling: false
+    min_points_per_cell: 1
+    max_hits_per_cell: 20.0
+    free_slope_deg: 5.0
+    max_slope_deg: 22.0
+    max_step_m: 0.22
+    max_roughness_m: 0.08
+    self_filter_x_m: 0.65
+    self_filter_y_m: 0.65
+    self_filter_z_m: 0.90
