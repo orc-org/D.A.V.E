@@ -214,6 +214,7 @@ function connectROS() {
         
         // Advertise and Subscribe topics
         setupROSInterfaces();
+        if (window.initNav2Debug) window.initNav2Debug(ros);
     });
 
     ros.on('error', (error) => {
@@ -236,6 +237,7 @@ function connectROS() {
         console.log('Connection to Rosbridge closed.');
         hudLatency.innerText = "-- ms";
         cleanupROSInterfaces();
+        if (window.cleanupNav2Debug) window.cleanupNav2Debug();
         if (!userDisconnected) {
             scheduleAutoReconnect();
         }
@@ -1011,6 +1013,8 @@ function calculateKeyboardVelocities() {
 
 function publishDriveCommand() {
     if (connected && cmdVelPub && !autoMode) {
+        // don't overwrite active Nav2 /cmd_vel with idle zero heartbeats when the user isn't pressing controls
+        if (linearSpeed === 0 && angularSpeed === 0 && window.nav2AutonomyActive) return;
         const msg = new ROSLIB.Message({
             linear: { x: linearSpeed, y: 0.0, z: 0.0 },
             angular: { x: 0.0, y: 0.0, z: angularSpeed }
