@@ -1,0 +1,24 @@
+# runtime parameters for rover_slam/gnss_map_align (global map -> odom GNSS anchor)
+# after editing this file, run: colcon build --symlink-install --packages-select rover_slam
+gnss_map_align:
+  ros__parameters:
+    gps_topic: /gps/fix
+    odom_topic: /odom/slam
+    datum_topic: /map/datum
+    map_frame: map
+    odom_frame: odom
+    publish_rate_hz: 5.0
+
+    # when use_fixed_datum is false, the first valid /gps/fix locks the map (0, 0) origin;
+    # set true to anchor map (0, 0) to a fixed WGS-84 site datum (default: Drumheller)
+    use_fixed_datum: false
+    datum_latitude: 51.46
+    datum_longitude: -112.70
+
+    # map -> odom alignment smoothing (low-pass EMA weights) and GPS quality gate:
+    #   T_map_odom * odom_xy = ENU(lat, lon)  (+x = East, +y = North)
+    initial_yaw_deg: 0.0
+    pos_alpha: 0.15
+    yaw_alpha: 0.15
+    min_baseline_m: 3.0
+    max_gps_std_m: 5.0
