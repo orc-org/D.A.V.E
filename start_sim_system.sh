@@ -107,6 +107,7 @@ pkill -f "vesc_can_driver_node" 2>/dev/null
 pkill -f "ekf_node" 2>/dev/null
 pkill -f "NAVnode" 2>/dev/null
 pkill -f "rosapi" 2>/dev/null
+pkill -f "slam_odom_bridge" 2>/dev/null
 for bf in "$BACKENDS_DIR"/*.sh; do [ -f "$bf" ] && (source "$bf"; slam_stop); done
 sleep 1
 
@@ -161,6 +162,16 @@ if [ "$SLAM" != "none" ]; then
     sleep 2
     if kill -0 "$SIM_PID" 2>/dev/null; then
         slam_start "$SCRIPT_DIR"
+        # bridge /slam/odometry -> 6-DoF odom -> base_footprint TF + /slam/health
+        sensor_frame="lidar_imu_link"
+        declare -F slam_sensor_frame >/dev/null && sensor_frame="$(slam_sensor_frame)"
+        bridge_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/slam_odom_bridge.yaml"
+        ros2 run rover_slam slam_odom_bridge --ros-args \
+            --params-file "$bridge_cfg" \
+            -p use_sim_time:=true \
+            -p sensor_frame:="$sensor_frame" > /tmp/slam_odom_bridge.log 2>&1 &
+        SLAM_PIDS+=("$!")
+        SLAM_CHECKS+=("slam_odom_bridge:$!:/tmp/slam_odom_bridge.log")
     fi
 fi
 
@@ -187,6 +198,7 @@ cleanup() {
     kill $SIM_PID 2>/dev/null
     for spid in "${SLAM_PIDS[@]}"; do kill -INT "$spid" 2>/dev/null; done
     [ "$SLAM" != "none" ] && declare -F slam_stop >/dev/null && slam_stop
+    pkill -f "slam_odom_bridge" 2>/dev/null
     pkill -f "ign gazebo" 2>/dev/null
     pkill -f "gz sim" 2>/dev/null
     pkill -f "ruby.*gz" 2>/dev/null

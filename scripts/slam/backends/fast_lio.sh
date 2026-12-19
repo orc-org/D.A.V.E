@@ -4,6 +4,7 @@
 # canonical Layer 1 outputs: /slam/odometry, /slam/cloud_registered, /slam/path.
 
 slam_requires() { echo "lidar imu"; }
+slam_sensor_frame() { echo "lidar_imu_link"; }
 
 slam_check() {
     local ws="${SLAM_WS:-$HOME/slam_ws}"
@@ -51,18 +52,9 @@ PY
         -r /path:=/slam/path > /tmp/slam_fast_lio.log 2>&1 &
     SLAM_PIDS+=("$!")
     SLAM_CHECKS+=("fastlio_mapping:$!:/tmp/slam_fast_lio.log")
-
-    # anchor FAST-LIO2's camera_init frame to Gazebo's odom frame for RViz alignment
-    ros2 run tf2_ros static_transform_publisher \
-        --x 0 --y 0 --z 0 --roll 0 --pitch 0 --yaw 0 \
-        --frame-id odom --child-frame-id camera_init \
-        --ros-args -p use_sim_time:=true > /tmp/slam_tf_bridge.log 2>&1 &
-    SLAM_PIDS+=("$!")
-    SLAM_CHECKS+=("slam_tf_bridge:$!:/tmp/slam_tf_bridge.log")
 }
 
 slam_stop() {
     pkill -f "fastlio_mapping" 2>/dev/null || true
     pkill -f "lidar_point_time.py" 2>/dev/null || true
-    pkill -f "static_transform_publisher.*camera_init" 2>/dev/null || true
 }
