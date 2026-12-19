@@ -19,6 +19,7 @@ class ElevationTraversabilityMap:
         free_slope_deg: float = 5.0, max_slope_deg: float = 22.0,
         max_step_m: float = 0.22, max_roughness_m: float = 0.08,
         self_filter_x_m: float = 0.50, self_filter_y_m: float = 0.45, self_filter_z_m: float = 0.90,
+        rolling: bool = True,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
@@ -31,6 +32,7 @@ class ElevationTraversabilityMap:
         self.max_roughness_m = max(1e-3, float(max_roughness_m))  # height std-dev cutoff for lethal rubble (m)
         # chassis self-mask half-extents (x, y) and height cap (z)
         self.self_x, self.self_y, self.self_z = float(self_filter_x_m), float(self_filter_y_m), float(self_filter_z_m)
+        self.rolling = bool(rolling)  # when true, slides with rover; when false, locks origin for persistent global map
         self.origin_x: Optional[float] = None  # world x of the grid's bottom-left corner (snapped to cell_size_m)
         self.origin_y: Optional[float] = None  # world y of the grid's bottom-left corner (snapped to cell_size_m)
         self._reset_arrays()
@@ -49,6 +51,8 @@ class ElevationTraversabilityMap:
         new_oy = math.floor((ry - 0.5 * self.ny * self.cs) / self.cs) * self.cs
         if self.origin_x is None or self.origin_y is None:
             self.origin_x, self.origin_y = new_ox, new_oy
+            return
+        if not self.rolling:
             return
 
         dx = int(round((new_ox - self.origin_x) / self.cs))
@@ -266,6 +270,7 @@ def main(args=None):
                 'free_slope_deg': 5.0, 'max_slope_deg': 22.0,
                 'max_step_m': 0.22, 'max_roughness_m': 0.08,
                 'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
+                'rolling': True,
             }
             for k, v in map_defaults.items():
                 self.declare_parameter(k, v)
