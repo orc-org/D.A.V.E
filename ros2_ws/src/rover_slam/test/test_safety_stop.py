@@ -61,3 +61,30 @@ def test_unhealthy_slam_or_stale_lidar_halts_all_motion():
     # LiDAR was last updated at t=10.0 (> 1.5 s stale)
     vx, wz, stopped, reason = filt.filter_cmd(0.5, 0.3, now_sec=12.0)
     assert (vx, wz, stopped) == (0.0, 0.0, True) and 'LiDAR' in reason
+
+
+def test_crest_dropoff_caps_forward_speed_after_confirm_scans():
+    filt = _healthy_filter()
+    # _healthy_filter already fed 1 scan missing 1.0..3.6 m ground; 2nd scan still not confirmed
+    near_only = np.array([[0.8, 0.0, -0.55]] * 10)
+    filt.update_lidar(near_only, now_sec=10.1)
+    assert filt.filter_cmd(0.75, 0.2, now_sec=10.1)[:3] == (0.75, 0.2, False)
+
+    # 3rd consecutive scan missing forward ground triggers soft forward speed cap (not a hard stop)
+    filt.update_lidar(near_only, now_sec=10.2)
+    vx, wz, stopped, reason = filt.filter_cmd(0.75, 0.2, now_sec=10.2)
+    assert (vx, wz, stopped) == (0.35, 0.2, False) and 'crest' in reason
+    # reversing off the crest remains unrestricted
+    assert filt.filter_cmd(-0.4, 0.0, now_sec=10.2)[:3] == (-0.4, 0.0, False)
+
+    # pitched nose-up (-10 deg climbing uphill) suppresses crest slowdown so hill climbs keep full speed
+    rad = math.radians(-10.0)
+    filt.update_tilt([0.0, math.sin(rad / 2.0), 0.0, math.cos(rad / 2.0)])
+    filt.update_lidar(near_only, now_sec=10.25)
+    assert filt.filter_cmd(0.75, 0.2, now_sec=10.25) == (0.75, 0.2, False, '')
+    filt.update_tilt([0.0, 0.0, 0.0, 1.0])
+
+    # once ground returns appear in x=2.2..4.5 m, full forward speed resumes immediately
+    flat_ahead = np.array([[3.0, 0.0, -0.55]] * 6)
+    filt.update_lidar(flat_ahead, now_sec=10.3)
+    assert filt.filter_cmd(0.75, 0.2, now_sec=10.3) == (0.75, 0.2, False, '')
