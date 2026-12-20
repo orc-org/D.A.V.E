@@ -6,6 +6,7 @@ traversability_node:
     # /lidar/points gives full scan density transformed into odom via 6-DoF SLAM TF;
     # switch to /slam/cloud_registered if using a dense deskewed SLAM cloud
     cloud_topic: /lidar/points
+    imu_topic: /lidar/imu
     output_topic: /terrain/traversability
     odom_frame: odom
     base_frame: base_footprint
@@ -46,3 +47,14 @@ traversability_node:
     self_filter_x_m: 0.65
     self_filter_y_m: 0.65
     self_filter_z_m: 0.90
+
+    # range gating & distance confidence (prevents pitching/downhill far grazing rays from
+    # latching flat ground lethal while keeping distant tiles explorable until verified closer):
+    #   [0 .. confirm_range_m]  : high confidence, snaps z_min/z_max and can mark 100 (lethal)
+    #   (confirm .. max_range_m]: lower weight 1/(1+(r/r0)^2), soft min/max blend, capped at 95
+    #   during fast roll/pitch (IMU + TF up-vector), active range shrinks down to min_dynamic_range_m
+    max_range_m: 12.0
+    min_dynamic_range_m: 4.5
+    confirm_range_m: 7.0
+    range_weight_half_m: 4.0
+    tilt_rate_range_gain: 5.0

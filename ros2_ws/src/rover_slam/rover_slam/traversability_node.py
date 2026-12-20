@@ -9,6 +9,14 @@ import numpy as np
 from rover_slam.slam_odom_bridge import quat_to_rot
 
 
+def up_vector_tilt_rate(prev_u: Optional[np.ndarray], curr_u: np.ndarray, dt: float) -> float:
+    """Estimate pitch/roll angular rate (rad/s) from consecutive body up-vectors, ignoring yaw."""
+    if prev_u is None or dt <= 1e-3 or dt > 1.0:
+        return 0.0
+    cos_val = max(-1.0, min(1.0, float(np.dot(prev_u, curr_u))))
+    return math.acos(cos_val) / float(dt)
+
+
 class ElevationTraversabilityMap:
     """Rolling 2.5D elevation grid scoring slope, step height, and roughness."""
 
@@ -20,12 +28,15 @@ class ElevationTraversabilityMap:
         max_step_m: float = 0.22, max_roughness_m: float = 0.08,
         self_filter_x_m: float = 0.50, self_filter_y_m: float = 0.45, self_filter_z_m: float = 0.90,
         rolling: bool = True,
+        max_range_m: float = 12.0, min_dynamic_range_m: float = 4.5,
+        confirm_range_m: float = 7.0, range_weight_half_m: float = 4.0,
+        tilt_rate_range_gain: float = 5.0,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
         self.ny = max(4, int(round(size_y_m / self.cs)))  # grid height in tiles along y
-        self.min_points = max(1, int(min_points_per_cell))  # min hits before a tile leaves unknown (-1)
-        self.max_hits = max(1.0, float(max_hits_per_cell))  # rolling hit-count cap (temporal memory window)
+        self.min_points = max(1, int(min_points_per_cell))  # min effective weight before a tile leaves unknown (-1)
+        self.max_hits = max(1.0, float(max_hits_per_cell))  # rolling confidence cap (temporal memory window)
         self.free_slope_deg = float(free_slope_deg)  # slopes below this score 0 (free)
         self.max_slope_deg = max(self.free_slope_deg + 1.0, float(max_slope_deg))  # slopes at/above this score 100 (lethal)
         self.max_step_m = float(max_step_m)  # vertical step or single-tile height span cutoff for lethal (m)
@@ -33,6 +44,11 @@ class ElevationTraversabilityMap:
         # chassis self-mask half-extents (x, y) and height cap (z)
         self.self_x, self.self_y, self.self_z = float(self_filter_x_m), float(self_filter_y_m), float(self_filter_z_m)
         self.rolling = bool(rolling)  # when true, slides with rover; when false, locks origin for persistent global map
+        self.max_range_m = max(1.0, float(max_range_m))  # hard horizontal range ceiling for accepted points (m)
+        self.min_dynamic_range_m = min(self.max_range_m, max(1.0, float(min_dynamic_range_m)))  # floor when bumpy (m)
+        self.confirm_range_m = max(0.5, float(confirm_range_m))  # max distance allowed to snap extremes or mark 100 lethal (m)
+        self.range_weight_half_m = max(0.5, float(range_weight_half_m))  # half-weight distance r0 in 1/(1+(r/r0)^2) (m)
+        self.tilt_rate_range_gain = max(0.0, float(tilt_rate_range_gain))  # range-shrinking sensitivity to roll/pitch rate (s/rad)
         self.origin_x: Optional[float] = None  # world x of the grid's bottom-left corner (snapped to cell_size_m)
         self.origin_y: Optional[float] = None  # world y of the grid's bottom-left corner (snapped to cell_size_m)
         self._reset_arrays()
@@ -44,6 +60,14 @@ class ElevationTraversabilityMap:
         self.z_sq_mean = np.zeros(shape, dtype=np.float32)
         self.z_min = np.full(shape, np.inf, dtype=np.float32)
         self.z_max = np.full(shape, -np.inf, dtype=np.float32)
+        self.min_obs_range = np.full(shape, np.inf, dtype=np.float32)  # closest horizontal scan distance per tile (m)
+
+    def effective_range(self, tilt_rate_rad_s: float = 0.0) -> float:
+        """Compute active horizontal range limit shrunk by rapid roll/pitch motion."""
+        # ignore <= 0.05 rad/s (~3 deg/s) IMU bias/noise floor during smooth driving
+        excess = max(0.0, abs(float(tilt_rate_rad_s)) - 0.05)
+        r = self.max_range_m / (1.0 + self.tilt_rate_range_gain * excess)
+        return max(self.min_dynamic_range_m, min(self.max_range_m, r))
 
     def _recenter(self, rx: float, ry: float):
         # snap grid origin to cell multiples so cells stay aligned while rolling
@@ -70,13 +94,16 @@ class ElevationTraversabilityMap:
         src_y0, src_y1 = max(0, dy), min(self.ny, self.ny + dy)
         dst_y0, dst_y1 = max(0, -dy), min(self.ny, self.ny - dy)
 
-        for name, fill in (('hits', 0.0), ('z_mean', 0.0), ('z_sq_mean', 0.0), ('z_min', np.inf), ('z_max', -np.inf)):
+        for name, fill in (
+            ('hits', 0.0), ('z_mean', 0.0), ('z_sq_mean', 0.0),
+            ('z_min', np.inf), ('z_max', -np.inf), ('min_obs_range', np.inf),
+        ):
             old = getattr(self, name)
             fresh = np.full((self.ny, self.nx), fill, dtype=np.float32)
             fresh[dst_y0:dst_y1, dst_x0:dst_x1] = old[src_y0:src_y1, src_x0:src_x1]
             setattr(self, name, fresh)
 
-    def update(self, pts_xyz: np.ndarray, robot_xyz: Tuple[float, float, float]):
+    def update(self, pts_xyz: np.ndarray, robot_xyz: Tuple[float, float, float], tilt_rate_rad_s: float = 0.0):
         """Ingest Nx3 points in the map/odom frame and update rolling cell stats."""
         rx, ry, rz = robot_xyz
         self._recenter(rx, ry)
@@ -87,53 +114,69 @@ class ElevationTraversabilityMap:
         pts = pts[np.all(np.isfinite(pts), axis=1)]
         if pts.shape[0] == 0:
             return
-        # mask out points belonging to the rover's own chassis footprint
+        # mask out rover chassis footprint and points past the tilt-adjusted horizontal range
+        r_xy = np.hypot(pts[:, 0] - rx, pts[:, 1] - ry)
         in_self = (
             (np.abs(pts[:, 0] - rx) <= self.self_x)
             & (np.abs(pts[:, 1] - ry) <= self.self_y)
             & (pts[:, 2] <= rz + self.self_z)
         )
-        pts = pts[~in_self]
+        keep = (~in_self) & (r_xy <= self.effective_range(tilt_rate_rad_s))
+        pts, r_xy = pts[keep], r_xy[keep]
         if pts.shape[0] == 0:
             return
 
-        gx = np.floor((pts[:, 0] - self.origin_x) / self.cs).astype(np.int32) # gx = grid tile index per point
+        gx = np.floor((pts[:, 0] - self.origin_x) / self.cs).astype(np.int32)  # grid tile index per point
         gy = np.floor((pts[:, 1] - self.origin_y) / self.cs).astype(np.int32)
         in_grid = (gx >= 0) & (gx < self.nx) & (gy >= 0) & (gy < self.ny)
         if not np.any(in_grid):
             return
 
-        flat = gy[in_grid] * self.nx + gx[in_grid] # store each lidar point in a list representing which tile it's in
+        flat = gy[in_grid] * self.nx + gx[in_grid]
         z = pts[in_grid, 2]
+        r_in = r_xy[in_grid]
+        # inverse-distance confidence weight so close scans rapidly override older far grazing hits
+        w_pt = 1.0 / (1.0 + (r_in / self.range_weight_half_m) ** 2)
         n_cells = self.ny * self.nx
 
-        scan_n = np.bincount(flat, minlength=n_cells).astype(np.float32)
-        touched = scan_n > 0
-        scan_sum = np.bincount(flat, weights=z, minlength=n_cells).astype(np.float32) # per-tile totals
-        scan_sq = np.bincount(flat, weights=z * z, minlength=n_cells).astype(np.float32)
+        scan_w = np.bincount(flat, weights=w_pt, minlength=n_cells).astype(np.float32)
+        touched = scan_w > 0
+        scan_sum = np.bincount(flat, weights=w_pt * z, minlength=n_cells).astype(np.float32)
+        scan_sq = np.bincount(flat, weights=w_pt * z * z, minlength=n_cells).astype(np.float32)
         scan_min = np.full(n_cells, np.inf, dtype=np.float32)
         scan_max = np.full(n_cells, -np.inf, dtype=np.float32)
+        scan_rmin = np.full(n_cells, np.inf, dtype=np.float32)
         np.minimum.at(scan_min, flat, z.astype(np.float32))
         np.maximum.at(scan_max, flat, z.astype(np.float32))
+        np.minimum.at(scan_rmin, flat, r_in.astype(np.float32))
 
         hits_f, zm_f, zsq_f = self.hits.ravel(), self.z_mean.ravel(), self.z_sq_mean.ravel()
-        zmin_f, zmax_f = self.z_min.ravel(), self.z_max.ravel()
+        zmin_f, zmax_f, rmin_f = self.z_min.ravel(), self.z_max.ravel(), self.min_obs_range.ravel()
 
-        w_old = np.minimum(hits_f[touched], self.max_hits)
-        w_new = scan_n[touched]
+        close_hit = scan_rmin[touched] <= self.confirm_range_m
+        # on a tile's first close-range scan, drop stale far-only stats so noisy far history
+        # cannot briefly flash lethal (100) before healing
+        first_close = close_hit & (rmin_f[touched] > self.confirm_range_m)
+        w_old = np.where(first_close, 0.0, np.minimum(hits_f[touched], self.max_hits))
+        w_new = scan_w[touched]
         w_tot = w_old + w_new
-        old_h = hits_f[touched] > 0
+        old_h = (hits_f[touched] > 0) & (~first_close)
         zm_f[touched] = (w_old * zm_f[touched] + scan_sum[touched]) / w_tot
         zsq_f[touched] = (w_old * zsq_f[touched] + scan_sq[touched]) / w_tot
-        # expand min/max immediately on new extremes, but relax gently on repeated scans so
-        # transient tilt glitches or SLAM vertical drift heal back to free instead of latching
+        rmin_f[touched] = np.minimum(rmin_f[touched], scan_rmin[touched])
+        # snap min/max immediately only for close confirmed hits; far hits blend gently so single
+        # grazing outliers during downhill pitching cannot latch flat ground lethal
         zmin_cur = np.where(old_h, zmin_f[touched], scan_min[touched])
         zmax_cur = np.where(old_h, zmax_f[touched], scan_max[touched])
         zmin_f[touched] = np.where(
-            scan_min[touched] < zmin_cur, scan_min[touched], (w_old * zmin_cur + w_new * scan_min[touched]) / w_tot
+            close_hit & (scan_min[touched] < zmin_cur),
+            scan_min[touched],
+            (w_old * zmin_cur + w_new * scan_min[touched]) / w_tot,
         )
         zmax_f[touched] = np.where(
-            scan_max[touched] > zmax_cur, scan_max[touched], (w_old * zmax_cur + w_new * scan_max[touched]) / w_tot
+            close_hit & (scan_max[touched] > zmax_cur),
+            scan_max[touched],
+            (w_old * zmax_cur + w_new * scan_max[touched]) / w_tot,
         )
         hits_f[touched] = np.minimum(w_tot, self.max_hits)
 
@@ -217,7 +260,10 @@ class ElevationTraversabilityMap:
             (slope_deg >= self.max_slope_deg) | (max_dz >= self.max_step_m)
             | (cell_span >= self.max_step_m) | (roughness >= self.max_roughness_m)
         )
-        cost[lethal] = 100
+        # cap tiles only seen beyond confirm_range_m at 95 (high cost, non-lethal) so distant noisy
+        # scans never permanently wall off flat ground before the rover drives closer to verify
+        confirmed = self.min_obs_range <= self.confirm_range_m
+        cost[lethal] = np.where(confirmed[lethal], 100, 95)
 
         # require neighbors along both axes before marking a cell traversable so 1-cell contour
         # lines on walls or bluffs are never misclassified as flat; lethal cells always publish
@@ -253,14 +299,15 @@ def main(args=None):
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from rclpy.time import Time
-    from sensor_msgs.msg import PointCloud2
+    from sensor_msgs.msg import Imu, PointCloud2
     from tf2_ros import Buffer, TransformListener
 
     class TraversabilityNode(Node):
         def __init__(self):
             super().__init__('traversability_node')
             for k, v in (
-                ('cloud_topic', '/lidar/points'), ('output_topic', '/terrain/traversability'),
+                ('cloud_topic', '/lidar/points'), ('imu_topic', '/lidar/imu'),
+                ('output_topic', '/terrain/traversability'),
                 ('odom_frame', 'odom'), ('base_frame', 'base_footprint'), ('publish_rate_hz', 4.0),
             ):
                 self.declare_parameter(k, v)
@@ -271,6 +318,9 @@ def main(args=None):
                 'max_step_m': 0.22, 'max_roughness_m': 0.08,
                 'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
                 'rolling': True,
+                'max_range_m': 12.0, 'min_dynamic_range_m': 4.5,
+                'confirm_range_m': 7.0, 'range_weight_half_m': 4.0,
+                'tilt_rate_range_gain': 5.0,
             }
             for k, v in map_defaults.items():
                 self.declare_parameter(k, v)
@@ -282,12 +332,27 @@ def main(args=None):
             self.tf_listener = TransformListener(self.tf_buffer, self)
             self.pending: deque = deque(maxlen=4)
             self.has_data, self.last_stamp = False, None
+            self._prev_up_vec: Optional[np.ndarray] = None  # last base up-vector for TF tilt-rate fallback
+            self._prev_tf_sec: Optional[float] = None
+            self._imu_peak_tilt_rate = 0.0  # peak 200 Hz IMU roll/pitch rate since last LiDAR scan (rad/s)
+            self._tilt_rate_env = 0.0  # decaying peak-hold envelope so range stays tight while chassis settles
 
             # transient-local QoS works for both RViz Map display and Nav2 StaticLayer
             map_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.grid_pub = self.create_publisher(OccupancyGrid, self.get_parameter('output_topic').value, map_qos)
             self.create_subscription(PointCloud2, self.get_parameter('cloud_topic').value, self._on_cloud, qos_profile_sensor_data)
+            imu_topic = self.get_parameter('imu_topic').value
+            if imu_topic:
+                self.create_subscription(Imu, imu_topic, self._on_imu, qos_profile_sensor_data)
             self.create_timer(1.0 / max(0.5, float(self.get_parameter('publish_rate_hz').value)), self._publish_grid)
+
+        def _on_imu(self, msg: Imu):
+            # capture sharp roll/pitch jolts at 200 Hz that could slip between 10 Hz LiDAR scans
+            gx, gy = float(msg.angular_velocity.x), float(msg.angular_velocity.y)
+            if math.isfinite(gx) and math.isfinite(gy):
+                rate = math.hypot(gx, gy)
+                if rate > self._imu_peak_tilt_rate:
+                    self._imu_peak_tilt_rate = rate
 
         def _lookup_se3(self, target: str, source: str, stamp: Time):
             if not source or source == target:
@@ -325,8 +390,21 @@ def main(args=None):
                 if pts.shape[0] == 0:
                     continue
                 t_c, r_c = cloud_tf
-                t_b, _ = base_tf
-                self.tmap.update((pts @ r_c.T) + t_c, (float(t_b[0]), float(t_b[1]), float(t_b[2])))
+                t_b, r_b = base_tf
+                stamp_sec = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+                up_vec = r_b[:, 2]
+                dt = 0.0 if self._prev_tf_sec is None else (stamp_sec - self._prev_tf_sec)
+                tf_rate = up_vector_tilt_rate(self._prev_up_vec, up_vec, dt)
+                self._prev_up_vec, self._prev_tf_sec = up_vec.copy(), stamp_sec
+                # combine TF up-vector rate and 200 Hz IMU peak, with a 0.7 decay hold while settling
+                raw_rate = max(tf_rate, self._imu_peak_tilt_rate)
+                self._imu_peak_tilt_rate = 0.0
+                self._tilt_rate_env = max(raw_rate, 0.7 * self._tilt_rate_env)
+                self.tmap.update(
+                    (pts @ r_c.T) + t_c,
+                    (float(t_b[0]), float(t_b[1]), float(t_b[2])),
+                    tilt_rate_rad_s=self._tilt_rate_env,
+                )
                 self.last_stamp, self.has_data = msg.header.stamp, True
             self.pending = still_waiting
             if not self.has_data and self.pending:
