@@ -16,6 +16,7 @@ global_traversability_node:
     max_hits_per_cell: 20.0
     free_slope_deg: 5.0
     max_slope_deg: 22.0
+    slope_cost_exponent: 1.5
     max_step_m: 0.22
     max_roughness_m: 0.08
     self_filter_x_m: 0.65
@@ -26,5 +27,5 @@ global_traversability_node:
     confirm_range_m: 7.0
     range_weight_half_m: 4.0
     tilt_rate_range_gain: 5.0
-    dropoff_caution_cost: 75
+    dropoff_caution_cost: 85
     dropoff_confirm_scans: 3

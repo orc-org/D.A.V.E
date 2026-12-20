@@ -184,13 +184,27 @@ def test_blind_dropoff_sector_paints_caution_and_clears_on_ground():
         tmap.update(scan, robot_xyz=(0.0, 0.0, 0.0))
     assert _cell_val(tmap, tmap.compute_occupancy(), 3.0, 0.0) == -1
 
-    # 3rd scan confirms blind drop-off -> unobserved (3.0, 0.0) gets soft caution 75; behind wall stays -1
+    # 3rd scan confirms blind drop-off -> unobserved (3.0, 0.0) gets soft caution 75; far behind wall stays -1
     tmap.update(scan, robot_xyz=(0.0, 0.0, 0.0))
     grid = tmap.compute_occupancy()
     assert _cell_val(tmap, grid, 3.0, 0.0) == 75
+    assert _cell_val(tmap, grid, -1.7, 0.0) == 75  # unobserved cell within 0.9 m of lethal wall bleeds caution
     assert _cell_val(tmap, grid, -3.0, 0.0) == -1
 
     # once real flat ground appears in outer band (2.2..4.2 m), caution clears and real cells become free (0)
     mid_flat = _sample_surface((2.2, 4.2), (-0.6, 0.6), lambda x, y: np.zeros_like(x), step=0.10)
     tmap.update(np.vstack([near_lip, mid_flat]), robot_xyz=(0.0, 0.0, 0.0))
     assert _cell_val(tmap, tmap.compute_occupancy(), 3.0, 0.0) == 0
+
+
+def test_slope_cost_exponent_discounts_mild_grades_relative_to_steep():
+    mild = _sample_surface((1.0, 4.0), (-1.0, 1.0), lambda x, y: (x - 1.0) * math.tan(math.radians(10.0)))
+    steep = _sample_surface((-4.0, -1.0), (-1.0, 1.0), lambda x, y: (-1.0 - x) * math.tan(math.radians(18.0)))
+    lin = ElevationTraversabilityMap(cell_size_m=0.25, size_x_m=14.0, size_y_m=14.0, slope_cost_exponent=1.0)
+    pow_m = ElevationTraversabilityMap(cell_size_m=0.25, size_x_m=14.0, size_y_m=14.0, slope_cost_exponent=1.5)
+    pts = np.vstack([mild, steep])
+    lin.update(pts, robot_xyz=(0.0, 0.0, 0.0))
+    pow_m.update(pts, robot_xyz=(0.0, 0.0, 0.0))
+    g_lin, g_pow = lin.compute_occupancy(), pow_m.compute_occupancy()
+    assert _cell_val(pow_m, g_pow, 2.5, 0.0) < _cell_val(lin, g_lin, 2.5, 0.0)
+    assert 55 <= _cell_val(pow_m, g_pow, -2.5, 0.0) < 100

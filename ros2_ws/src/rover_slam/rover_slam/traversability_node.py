@@ -25,13 +25,14 @@ class ElevationTraversabilityMap:
         cell_size_m: float = 0.30, size_x_m: float = 36.0, size_y_m: float = 36.0,
         min_points_per_cell: int = 1, max_hits_per_cell: float = 20.0,
         free_slope_deg: float = 5.0, max_slope_deg: float = 22.0,
+        slope_cost_exponent: float = 1.5,
         max_step_m: float = 0.22, max_roughness_m: float = 0.08,
         self_filter_x_m: float = 0.50, self_filter_y_m: float = 0.45, self_filter_z_m: float = 0.90,
         rolling: bool = True,
         max_range_m: float = 12.0, min_dynamic_range_m: float = 4.5,
         confirm_range_m: float = 7.0, range_weight_half_m: float = 4.0,
         tilt_rate_range_gain: float = 5.0,
-        dropoff_caution_cost: int = 75, dropoff_confirm_scans: int = 3,
+        dropoff_caution_cost: int = 85, dropoff_confirm_scans: int = 3,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
@@ -40,6 +41,7 @@ class ElevationTraversabilityMap:
         self.max_hits = max(1.0, float(max_hits_per_cell))  # rolling confidence cap (temporal memory window)
         self.free_slope_deg = float(free_slope_deg)  # slopes below this score 0 (free)
         self.max_slope_deg = max(self.free_slope_deg + 1.0, float(max_slope_deg))  # slopes at/above this score 100 (lethal)
+        self.slope_cost_exp = max(0.5, float(slope_cost_exponent))  # >1 keeps mild slopes cheap and steep ramps costly
         self.max_step_m = float(max_step_m)  # vertical step or single-tile height span cutoff for lethal (m)
         self.max_roughness_m = max(1e-3, float(max_roughness_m))  # height std-dev cutoff for lethal rubble (m)
         # chassis self-mask half-extents (x, y) and height cap (z)
@@ -275,9 +277,9 @@ class ElevationTraversabilityMap:
         slope_var = ((self.cs * grad_mag) ** 2) / 12.0
         roughness = np.sqrt(np.maximum(0.0, raw_var - slope_var))
 
-        slope_cost = 99.0 * np.clip(
-            (slope_deg - self.free_slope_deg) / (self.max_slope_deg - self.free_slope_deg), 0.0, 1.0
-        )
+        # power curve (>1) keeps gentle 5..10 deg hills cheap while steeply penalizing 15..21 deg climbs
+        slope_norm = np.clip((slope_deg - self.free_slope_deg) / (self.max_slope_deg - self.free_slope_deg), 0.0, 1.0)
+        slope_cost = 99.0 * (slope_norm ** self.slope_cost_exp)
         # ignore sub-25% roughness floor caused by normal LiDAR range noise on flat ground
         rough_free = 0.25 * self.max_roughness_m
         rough_cost = 99.0 * np.clip((roughness - rough_free) / (self.max_roughness_m - rough_free), 0.0, 1.0)
@@ -297,6 +299,19 @@ class ElevationTraversabilityMap:
         classified = valid & ((has_gx & has_gy) | lethal)
         grid = np.full((self.ny, self.nx), -1, dtype=np.int8)
         grid[classified] = cost[classified]
+        # bleed soft caution into unobserved (-1) cells within ~0.9 m of confirmed lethal (100) walls/cliffs
+        # so SmacPlanner2D stops treating blind pockets next to a steep cliff as flat (0) shortcuts
+        if self.dropoff_cost > 0 and np.any(grid == 100):
+            rad = max(1, int(round(0.90 / self.cs)))
+            near_h = (grid == 100)
+            for k in range(1, rad + 1):
+                near_h[:, k:] |= (grid[:, :-k] == 100)
+                near_h[:, :-k] |= (grid[:, k:] == 100)
+            near_lethal = near_h.copy()
+            for k in range(1, rad + 1):
+                near_lethal[k:, :] |= near_h[:-k, :]
+                near_lethal[:-k, :] |= near_h[k:, :]
+            grid[(grid == -1) & near_lethal] = self.dropoff_cost
         # paint soft drop-off caution only onto unobserved (-1) cells in confirmed blind-crest sectors
         if self.dropoff_cost > 0 and self._last_robot_xy is not None:
             active = self._sector_missing >= self.dropoff_confirm_scans
@@ -359,14 +374,14 @@ def main(args=None):
             map_defaults = {
                 'cell_size_m': 0.30, 'size_x_m': 36.0, 'size_y_m': 36.0,
                 'min_points_per_cell': 1, 'max_hits_per_cell': 20.0,
-                'free_slope_deg': 5.0, 'max_slope_deg': 22.0,
+                'free_slope_deg': 5.0, 'max_slope_deg': 22.0, 'slope_cost_exponent': 1.5,
                 'max_step_m': 0.22, 'max_roughness_m': 0.08,
                 'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
                 'rolling': True,
                 'max_range_m': 12.0, 'min_dynamic_range_m': 4.5,
                 'confirm_range_m': 7.0, 'range_weight_half_m': 4.0,
                 'tilt_rate_range_gain': 5.0,
-                'dropoff_caution_cost': 75, 'dropoff_confirm_scans': 3,
+                'dropoff_caution_cost': 85, 'dropoff_confirm_scans': 3,
             }
             for k, v in map_defaults.items():
                 self.declare_parameter(k, v)
