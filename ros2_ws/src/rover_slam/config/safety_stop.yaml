@@ -10,6 +10,7 @@ safety_stop:
     stop_topic: /safety/stop
     marker_topic: /safety/corridors
     lidar_frame: lidar_link
+    base_frame: base_footprint
 
     # front and rear bumper corridor boxes in raw lidar_link frame (zero TF dependency):
     #     [rear box]   [ rover 0.70x0.60 ]   [front box]
@@ -26,3 +27,14 @@ safety_stop:
     max_tilt_deg: 28.0
     lidar_timeout_sec: 1.5
     health_timeout_sec: 2.0
+
+    # blind crest / drop-off speed cap (slows forward drive when ground returns vanish ahead
+    # in x=[2.2..4.5] m, |y|<=0.50 m, z=[-1.05..+1.50] m so LiDAR peeks over a rounded hill lip)
+    crest_x_min_m: 2.2
+    crest_x_max_m: 4.5
+    crest_half_y_m: 0.50
+    crest_z_min_m: -1.05
+    crest_z_max_m: 1.50
+    crest_min_ground_points: 4
+    crest_confirm_scans: 3
+    crest_max_linear_vel: 0.35
