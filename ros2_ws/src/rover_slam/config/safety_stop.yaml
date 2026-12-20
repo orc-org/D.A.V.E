@@ -25,6 +25,9 @@ safety_stop:
 
     # hard stop limits (zeros both linear and angular velocity)
     max_tilt_deg: 28.0
+    # directional downhill pitch limit: stays above traversability max_slope_deg (22 deg) so safe
+    # descents never stall, while locking vx/wz on steep cliffs before hitting max_tilt_deg (28 deg)
+    max_downhill_pitch_deg: 22.5
     lidar_timeout_sec: 1.5
     health_timeout_sec: 2.0
 
@@ -37,4 +40,4 @@ safety_stop:
     crest_z_max_m: 1.50
     crest_min_ground_points: 4
     crest_confirm_scans: 3
-    crest_max_linear_vel: 0.35
+    crest_max_linear_vel: 0.20
