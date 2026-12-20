@@ -112,14 +112,16 @@ global_costmap:
       # inflation_radius: 0.90 still keeps planned paths well clear of walls and steep bluffs
       robot_radius: 0.29
       track_unknown_space: true
+      # must be at costmap root (not under static_layer) in Nav2 Humble to preserve 1..99 slope costs
+      trinary_costmap: false
       plugins: ["static_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /terrain/traversability_global
         map_subscribe_transient_local: true
         subscribe_to_updates: false
-        # keep continuous 1..99 slope costs instead of flattening to free/lethal only
-        trinary_costmap: false
+        # clear lethal cell directly under rover footprint so it can back off a steep lip instead of deadlocking
+        footprint_clearing_enabled: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.90
@@ -141,13 +143,14 @@ local_costmap:
       # tighter local radius keeps a buffer inside global_costmap's 0.90 m inflation so hillside slip does not deadlock recovery
       robot_radius: 0.28
       track_unknown_space: true
+      trinary_costmap: false
       plugins: ["static_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: /terrain/traversability
         map_subscribe_transient_local: true
         subscribe_to_updates: false
-        trinary_costmap: false
+        footprint_clearing_enabled: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.35
