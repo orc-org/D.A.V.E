@@ -31,6 +31,7 @@ class ElevationTraversabilityMap:
         max_range_m: float = 12.0, min_dynamic_range_m: float = 4.5,
         confirm_range_m: float = 7.0, range_weight_half_m: float = 4.0,
         tilt_rate_range_gain: float = 5.0,
+        dropoff_caution_cost: int = 75, dropoff_confirm_scans: int = 3,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
@@ -49,6 +50,11 @@ class ElevationTraversabilityMap:
         self.confirm_range_m = max(0.5, float(confirm_range_m))  # max distance allowed to snap extremes or mark 100 lethal (m)
         self.range_weight_half_m = max(0.5, float(range_weight_half_m))  # half-weight distance r0 in 1/(1+(r/r0)^2) (m)
         self.tilt_rate_range_gain = max(0.0, float(tilt_rate_range_gain))  # range-shrinking sensitivity to roll/pitch rate (s/rad)
+        self.dropoff_cost = int(np.clip(dropoff_caution_cost, 0, 99))  # soft caution cost for blind drop-off shadows (0 disables)
+        self.dropoff_confirm_scans = max(1, int(dropoff_confirm_scans))  # consecutive empty-band scans before flagging a sector
+        self._dropoff_n_sectors = 16  # 22.5-deg radial sectors (wide enough for non-repetitive L2 scans)
+        self._sector_missing = np.zeros(self._dropoff_n_sectors, dtype=np.int32)
+        self._last_robot_xy: Optional[Tuple[float, float]] = None
         self.origin_x: Optional[float] = None  # world x of the grid's bottom-left corner (snapped to cell_size_m)
         self.origin_y: Optional[float] = None  # world y of the grid's bottom-left corner (snapped to cell_size_m)
         self._reset_arrays()
@@ -61,6 +67,24 @@ class ElevationTraversabilityMap:
         self.z_min = np.full(shape, np.inf, dtype=np.float32)
         self.z_max = np.full(shape, -np.inf, dtype=np.float32)
         self.min_obs_range = np.full(shape, np.inf, dtype=np.float32)  # closest horizontal scan distance per tile (m)
+        self._sector_missing = np.zeros(self._dropoff_n_sectors, dtype=np.int32)
+
+    def _update_dropoff_sectors(self, pts: np.ndarray, r_xy: np.ndarray, rx: float, ry: float, rz: float):
+        """Detect radial sectors with near ground (0.65..2.1 m) but missing outer ground (2.1..4.5 m)."""
+        n = self._dropoff_n_sectors
+        ang = np.arctan2(pts[:, 1] - ry, pts[:, 0] - rx)
+        sec = np.floor(((ang + math.pi) / (2.0 * math.pi)) * n).astype(np.int32) % n
+        dz = pts[:, 2] - rz
+        # 2.1..4.5 m catches ring -9.6 deg (~3.1 m on flat ground) and gentle ramps, but empties over rounded crests
+        near_gnd = (r_xy >= 0.65) & (r_xy <= 2.10) & (dz >= -0.60) & (dz <= 0.60)
+        near_wall = (r_xy >= 0.65) & (r_xy <= 2.10) & (dz > 0.60)
+        mid_gnd = (r_xy > 2.10) & (r_xy <= 4.50) & (dz >= -0.60) & (dz <= 1.80)
+        has_near = np.bincount(sec[near_gnd], minlength=n) > 0
+        has_wall = np.bincount(sec[near_wall], minlength=n) > 0
+        has_mid = np.bincount(sec[mid_gnd], minlength=n) > 0
+        # only flag drop-off shadow when near ground is visible without a wall blocking line-of-sight
+        missing = has_near & (~has_wall) & (~has_mid)
+        self._sector_missing = np.where(missing, self._sector_missing + 1, 0)
 
     def effective_range(self, tilt_rate_rad_s: float = 0.0) -> float:
         """Compute active horizontal range limit shrunk by rapid roll/pitch motion."""
@@ -123,8 +147,11 @@ class ElevationTraversabilityMap:
         )
         keep = (~in_self) & (r_xy <= self.effective_range(tilt_rate_rad_s))
         pts, r_xy = pts[keep], r_xy[keep]
+        self._last_robot_xy = (float(rx), float(ry))
         if pts.shape[0] == 0:
             return
+        if self.dropoff_cost > 0:
+            self._update_dropoff_sectors(pts, r_xy, rx, ry, rz)
 
         gx = np.floor((pts[:, 0] - self.origin_x) / self.cs).astype(np.int32)  # grid tile index per point
         gy = np.floor((pts[:, 1] - self.origin_y) / self.cs).astype(np.int32)
@@ -270,6 +297,24 @@ class ElevationTraversabilityMap:
         classified = valid & ((has_gx & has_gy) | lethal)
         grid = np.full((self.ny, self.nx), -1, dtype=np.int8)
         grid[classified] = cost[classified]
+        # paint soft drop-off caution only onto unobserved (-1) cells in confirmed blind-crest sectors
+        if self.dropoff_cost > 0 and self._last_robot_xy is not None:
+            active = self._sector_missing >= self.dropoff_confirm_scans
+            if np.any(active):
+                rx, ry = self._last_robot_xy
+                r_max = 4.2
+                x0 = max(0, int(math.floor((rx - r_max - self.origin_x) / self.cs)))
+                x1 = min(self.nx, int(math.ceil((rx + r_max - self.origin_x) / self.cs)))
+                y0 = max(0, int(math.floor((ry - r_max - self.origin_y) / self.cs)))
+                y1 = min(self.ny, int(math.ceil((ry + r_max - self.origin_y) / self.cs)))
+                if x1 > x0 and y1 > y0:
+                    cx = self.origin_x + (np.arange(x0, x1) + 0.5) * self.cs - rx
+                    cy = self.origin_y + (np.arange(y0, y1) + 0.5) * self.cs - ry
+                    xx, yy = np.meshgrid(cx, cy)
+                    rc = np.hypot(xx, yy)
+                    sc = np.floor(((np.arctan2(yy, xx) + math.pi) / (2.0 * math.pi)) * self._dropoff_n_sectors).astype(np.int32) % self._dropoff_n_sectors
+                    sub = grid[y0:y1, x0:x1]
+                    sub[(sub == -1) & (rc >= 2.1) & (rc <= r_max) & active[sc]] = self.dropoff_cost
         return grid
 
 
@@ -321,6 +366,7 @@ def main(args=None):
                 'max_range_m': 12.0, 'min_dynamic_range_m': 4.5,
                 'confirm_range_m': 7.0, 'range_weight_half_m': 4.0,
                 'tilt_rate_range_gain': 5.0,
+                'dropoff_caution_cost': 75, 'dropoff_confirm_scans': 3,
             }
             for k, v in map_defaults.items():
                 self.declare_parameter(k, v)

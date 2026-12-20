@@ -166,3 +166,31 @@ def test_unconfirmed_far_noisy_tile_stays_explorable_and_heals_when_closer():
     assert _cell_val(tmap, tmap.compute_occupancy(), -10.0, 0.0) == 95
     tmap.update(real_pole, robot_xyz=(-5.0, 0.0, 0.0))
     assert _cell_val(tmap, tmap.compute_occupancy(), -10.0, 0.0) == 100
+
+
+def test_blind_dropoff_sector_paints_caution_and_clears_on_ground():
+    tmap = ElevationTraversabilityMap(
+        cell_size_m=0.30, size_x_m=16.0, size_y_m=16.0,
+        dropoff_caution_cost=75, dropoff_confirm_scans=3,
+    )
+    # +x sector: hilltop ground at x=0.9..1.4 m, empty beyond (blind drop-off)
+    near_lip = _sample_surface((0.9, 1.4), (-0.4, 0.4), lambda x, y: np.zeros_like(x), step=0.10)
+    # -x sector: tall wall at x=-1.1 m blocks sightline (must NOT be misflagged as drop-off shadow)
+    near_wall = np.array([[-1.1, 0.0, 0.0], [-1.1, 0.0, 0.8], [-1.1, 0.0, 1.2]])
+    scan = np.vstack([near_lip, near_wall])
+
+    # 2 scans not enough to confirm (guards non-repetitive L2 scan jitter)
+    for _ in range(2):
+        tmap.update(scan, robot_xyz=(0.0, 0.0, 0.0))
+    assert _cell_val(tmap, tmap.compute_occupancy(), 3.0, 0.0) == -1
+
+    # 3rd scan confirms blind drop-off -> unobserved (3.0, 0.0) gets soft caution 75; behind wall stays -1
+    tmap.update(scan, robot_xyz=(0.0, 0.0, 0.0))
+    grid = tmap.compute_occupancy()
+    assert _cell_val(tmap, grid, 3.0, 0.0) == 75
+    assert _cell_val(tmap, grid, -3.0, 0.0) == -1
+
+    # once real flat ground appears in outer band (2.2..4.2 m), caution clears and real cells become free (0)
+    mid_flat = _sample_surface((2.2, 4.2), (-0.6, 0.6), lambda x, y: np.zeros_like(x), step=0.10)
+    tmap.update(np.vstack([near_lip, mid_flat]), robot_xyz=(0.0, 0.0, 0.0))
+    assert _cell_val(tmap, tmap.compute_occupancy(), 3.0, 0.0) == 0

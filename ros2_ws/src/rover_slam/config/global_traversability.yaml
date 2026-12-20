@@ -26,3 +26,5 @@ global_traversability_node:
     confirm_range_m: 7.0
     range_weight_half_m: 4.0
     tilt_rate_range_gain: 5.0
+    dropoff_caution_cost: 75
+    dropoff_confirm_scans: 3
