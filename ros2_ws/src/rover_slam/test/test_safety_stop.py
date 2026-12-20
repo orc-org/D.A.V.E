@@ -73,7 +73,7 @@ def test_crest_dropoff_caps_forward_speed_after_confirm_scans():
     # 3rd consecutive scan missing forward ground triggers soft forward speed cap (not a hard stop)
     filt.update_lidar(near_only, now_sec=10.2)
     vx, wz, stopped, reason = filt.filter_cmd(0.75, 0.2, now_sec=10.2)
-    assert (vx, wz, stopped) == (0.35, 0.2, False) and 'crest' in reason
+    assert (vx, wz, stopped) == (0.20, 0.2, False) and 'crest' in reason
     # reversing off the crest remains unrestricted
     assert filt.filter_cmd(-0.4, 0.0, now_sec=10.2)[:3] == (-0.4, 0.0, False)
 
@@ -88,3 +88,33 @@ def test_crest_dropoff_caps_forward_speed_after_confirm_scans():
     flat_ahead = np.array([[3.0, 0.0, -0.55]] * 6)
     filt.update_lidar(flat_ahead, now_sec=10.3)
     assert filt.filter_cmd(0.75, 0.2, now_sec=10.3) == (0.75, 0.2, False, '')
+
+
+def test_downhill_pitch_blocks_forward_but_allows_uphill_backup():
+    filt = _healthy_filter()
+    flat_ahead = np.array([[3.0, 0.0, -0.55]] * 6)
+    filt.update_lidar(flat_ahead, now_sec=10.1)
+    # +23 deg nose-down pitch locks both vx and wz (prevents gravity slide), while straight uphill backup stays allowed
+    rad = math.radians(23.0)
+    filt.update_tilt([0.0, math.sin(rad / 2.0), 0.0, math.cos(rad / 2.0)])
+    vx, wz, stopped, reason = filt.filter_cmd(0.5, 0.3, now_sec=10.2)
+    assert (vx, wz, stopped) == (0.0, 0.0, True) and 'downhill pitch' in reason
+    assert filt.filter_cmd(0.0, 0.5, now_sec=10.2)[:3] == (0.0, 0.0, True)
+    assert filt.filter_cmd(-0.3, 0.0, now_sec=10.2)[:3] == (-0.3, 0.0, False)
+
+    # safe 18 deg descent (< max_downhill_pitch_deg = 22.5) passes through freely
+    rad18 = math.radians(18.0)
+    filt.update_tilt([0.0, math.sin(rad18 / 2.0), 0.0, math.cos(rad18 / 2.0)])
+    assert filt.filter_cmd(0.5, 0.2, now_sec=10.25) == (0.5, 0.2, False, '')
+
+    # even if momentum pushes nose-down pitch to 30 deg (>= max_tilt_deg), straight uphill backup escapes
+    rad30 = math.radians(30.0)
+    filt.update_tilt([0.0, math.sin(rad30 / 2.0), 0.0, math.cos(rad30 / 2.0)])
+    assert filt.filter_cmd(0.3, 0.0, now_sec=10.3)[:3] == (0.0, 0.0, True)
+    assert filt.filter_cmd(-0.3, 0.0, now_sec=10.3)[:3] == (-0.3, 0.0, False)
+
+    # -23 deg nose-up climbing forward is allowed, while reversing tail-down is blocked
+    rad_up = math.radians(-23.0)
+    filt.update_tilt([0.0, math.sin(rad_up / 2.0), 0.0, math.cos(rad_up / 2.0)])
+    assert filt.filter_cmd(0.5, 0.0, now_sec=10.4)[:3] == (0.5, 0.0, False)
+    assert filt.filter_cmd(-0.3, 0.0, now_sec=10.4)[:3] == (0.0, 0.0, True)

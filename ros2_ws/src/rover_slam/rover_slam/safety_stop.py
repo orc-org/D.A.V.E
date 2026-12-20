@@ -36,10 +36,11 @@ class SafetyStopFilter:
         corridor_half_y_m: float, corridor_z_min_m: float, corridor_z_max_m: float,
         min_obstacle_points: int, max_tilt_deg: float,
         lidar_timeout_sec: float, health_timeout_sec: float,
+        max_downhill_pitch_deg: float = 22.5,
         crest_x_min_m: float = 2.2, crest_x_max_m: float = 4.5,
         crest_half_y_m: float = 0.50, crest_z_min_m: float = -1.05, crest_z_max_m: float = 1.50,
         crest_min_ground_points: int = 4, crest_confirm_scans: int = 3,
-        crest_max_linear_vel: float = 0.35,
+        crest_max_linear_vel: float = 0.20,
     ):
         self.x_min = float(corridor_x_min_m)  # closest distance ahead/behind lidar_link (past bumper)
         self.x_max = float(corridor_x_max_m)  # stopping corridor reach ahead/behind lidar_link
@@ -47,6 +48,7 @@ class SafetyStopFilter:
         self.z_min = float(corridor_z_min_m)  # bottom of box in lidar_link (above flat ground at -0.55 m)
         self.z_max = float(corridor_z_max_m)  # top of box in lidar_link (below high overhangs)
         self.min_pts, self.max_tilt_deg = max(1, int(min_obstacle_points)), float(max_tilt_deg)
+        self.max_downhill_pitch_deg = float(max_downhill_pitch_deg)  # blocks driving further downhill while allowing uphill escape
         self.lidar_timeout, self.health_timeout = float(lidar_timeout_sec), float(health_timeout_sec)
         self.crest_x_min, self.crest_x_max = float(crest_x_min_m), float(crest_x_max_m)  # forward ground-support band (m)
         self.crest_half_y = float(crest_half_y_m)  # half-width of ground-support check (m)
@@ -112,12 +114,25 @@ class SafetyStopFilter:
         """Gate autonomous (vx, wz); returns (out_vx, out_wz, stopped, reason)."""
         reason = self.hard_stop_reason(now_sec)
         if reason:
-            return 0.0, 0.0, True, reason
+            # allow pure straight uphill reversing if nose-down momentum briefly pushed past max_tilt_deg
+            uphill_rescue = (
+                reason.startswith('tilt ') and self.tilt_deg < 38.0
+                and self.pitch_deg >= self.max_downhill_pitch_deg
+                and vx < 0.0 and abs(wz) < 0.05
+            )
+            if not uphill_rescue:
+                return 0.0, 0.0, True, reason
         # directional bumper gating blocks driving into an obstacle while still allowing escape
         if self.front_blocked and vx > 0.0:
             return 0.0, wz, True, 'front bumper corridor blocked'
         if self.rear_blocked and vx < 0.0:
             return 0.0, wz, True, 'rear bumper corridor blocked'
+        # directional downhill pitch guard locks both vx and wz (preventing tire-scrub gravity slide)
+        # while still permitting straight uphill reversing so Nav2 BackUp can pull off the slope
+        if self.pitch_deg >= self.max_downhill_pitch_deg and (vx > 0.0 or abs(wz) >= 0.05):
+            return 0.0, 0.0, True, f'steep downhill pitch {self.pitch_deg:.1f} deg'
+        if self.pitch_deg <= -self.max_downhill_pitch_deg and vx < 0.0:
+            return 0.0, 0.0, True, f'steep reverse downhill pitch {self.pitch_deg:.1f} deg'
         # cap forward speed over blind crests so LiDAR sees down the far slope before wheels cross
         if self.crest_caution and vx > self.crest_max_vx:
             return self.crest_max_vx, wz, False, 'crest drop-off caution'
