@@ -1,5 +1,6 @@
 """Independent bumper-corridor, tilt, and SLAM-health safety watchdog for autonomous drive."""
 
+from collections import deque
 import inspect
 import math
 import os
@@ -27,6 +28,86 @@ def tilt_deg_from_quat(q_xyzw) -> Optional[float]:
     return tilt_and_pitch_deg_from_quat(q_xyzw)[0]
 
 
+class SafeBreadcrumbRetreat:
+    """Records verified low-tilt poses and steers back uphill to the nearest safe spot."""
+
+    def __init__(
+        self,
+        safe_tilt_deg: float = 15.0,
+        trigger_tilt_deg: float = 22.5,
+        spacing_m: float = 0.45,
+        speed: float = 0.32,
+        timeout_sec: float = 8.0,
+    ):
+        self.safe_tilt_deg = float(safe_tilt_deg)  # tilt threshold to record safe poses and finish retreat (deg)
+        self.trigger_tilt_deg = float(trigger_tilt_deg)  # 3D tilt that triggers automatic retreat to last safe pose (deg)
+        self.spacing_m = max(0.15, float(spacing_m))  # minimum spacing between stored safe breadcrumbs (m)
+        self.speed = max(0.10, float(speed))  # retreat linear speed back toward safe breadcrumb (m/s)
+        self.timeout_sec = max(1.0, float(timeout_sec))  # hard time cap on one retreat attempt (s)
+        self.trail: deque = deque(maxlen=25)  # recent verified safe (x, y) positions in odom
+        self.active = False
+        self.start_t = 0.0
+        self.target: Optional[Tuple[float, float]] = None
+        self.x = self.y = self.yaw = 0.0
+        self.has_pose = False
+
+    def reset(self):
+        self.active = False
+        self.target = None
+
+    def update_pose(self, x: float, y: float, rot: np.ndarray, tilt_deg: float, now_sec: float):
+        self.x, self.y = float(x), float(y)
+        self.yaw = math.atan2(float(rot[1, 0]), float(rot[0, 0]))
+        self.has_pose = True
+        if not self.active:
+            if tilt_deg <= self.safe_tilt_deg:
+                if not self.trail or math.hypot(self.x - self.trail[-1][0], self.y - self.trail[-1][1]) >= self.spacing_m:
+                    self.trail.append((self.x, self.y))
+            return
+        # finish retreat once back on low-tilt ground near target (or after safety timeout)
+        dist = math.hypot(self.target[0] - self.x, self.target[1] - self.y) if self.target else 0.0
+        elapsed = float(now_sec) - self.start_t
+        if (tilt_deg <= self.safe_tilt_deg and (dist <= 0.45 or elapsed >= 1.5)) or elapsed > self.timeout_sec:
+            self.reset()
+
+    def maybe_start(self, tilt_deg: float, now_sec: float) -> bool:
+        if self.active:
+            return True
+        if not (self.has_pose and self.trail and self.trigger_tilt_deg <= tilt_deg < 38.0):
+            return False
+        # pick nearest verified safe pose at least 0.50 m away so retreat pulls clear of the brow
+        pts = list(self.trail)
+        far_enough = [p for p in pts if math.hypot(p[0] - self.x, p[1] - self.y) >= 0.50]
+        pool = far_enough if far_enough else pts
+        self.target = min(pool, key=lambda p: math.hypot(p[0] - self.x, p[1] - self.y))
+        self.active = True
+        self.start_t = float(now_sec)
+        return True
+
+    def compute_cmd(
+        self, up_body: np.ndarray, front_blocked: bool, rear_blocked: bool
+    ) -> Tuple[float, float, bool, str]:
+        if not self.active or self.target is None:
+            return 0.0, 0.0, True, 'no retreat target'
+        dx_w, dy_w = self.target[0] - self.x, self.target[1] - self.y
+        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        # transform safe target into rover body frame (+x forward, +y left)
+        dx_b = cy * dx_w + sy * dy_w
+        dy_b = -sy * dx_w + cy * dy_w
+        direction = 1.0 if dx_b >= 0.0 else -1.0
+        # never drive downhill while tilted: override direction to climb uphill if target disagrees
+        if abs(float(up_body[0])) > 0.15 and (float(up_body[0]) * direction) < 0.0:
+            direction = 1.0 if up_body[0] > 0.0 else -1.0
+        vx = direction * self.speed
+        # steer the leading end (nose if forward, tail if reversing) gently toward the safe pose
+        max_wz = 0.35 if abs(float(up_body[0])) > 0.35 else 0.60
+        err = math.atan2(dy_b if direction > 0.0 else -dy_b, max(0.30, abs(dx_b)))
+        wz = max(-max_wz, min(max_wz, 1.2 * err))
+        if (vx > 0.0 and front_blocked) or (vx < 0.0 and rear_blocked):
+            return 0.0, 0.0, True, 'retreat blocked by bumper corridor'
+        return vx, wz, False, f'retreating to safe pose ({self.target[0]:.1f}, {self.target[1]:.1f})'
+
+
 class SafetyStopFilter:
     """Evaluates raw LiDAR bumper corridors, rover tilt, and SLAM health to gate /cmd_vel_nav."""
 
@@ -41,6 +122,9 @@ class SafetyStopFilter:
         crest_half_y_m: float = 0.50, crest_z_min_m: float = -1.05, crest_z_max_m: float = 1.50,
         crest_min_ground_points: int = 4, crest_confirm_scans: int = 3,
         crest_max_linear_vel: float = 0.20,
+        retreat_safe_tilt_deg: float = 15.0, retreat_trigger_tilt_deg: float = 22.5,
+        retreat_breadcrumb_spacing_m: float = 0.45, retreat_speed: float = 0.32,
+        retreat_timeout_sec: float = 8.0,
     ):
         self.x_min = float(corridor_x_min_m)  # closest distance ahead/behind lidar_link (past bumper)
         self.x_max = float(corridor_x_max_m)  # stopping corridor reach ahead/behind lidar_link
@@ -60,6 +144,11 @@ class SafetyStopFilter:
         self._crest_missing = 0  # consecutive scans missing forward ground support
         self.tilt_deg = 0.0
         self.pitch_deg = 0.0  # negative = nose up (climbing), positive = nose down (descending)
+        self.up_body = np.array([0.0, 0.0, 1.0], dtype=np.float64)  # world +Z in body frame (up_body[0]>0 = uphill ahead)
+        self.retreat = SafeBreadcrumbRetreat(
+            safe_tilt_deg=retreat_safe_tilt_deg, trigger_tilt_deg=retreat_trigger_tilt_deg,
+            spacing_m=retreat_breadcrumb_spacing_m, speed=retreat_speed, timeout_sec=retreat_timeout_sec,
+        )
         self.last_lidar_t: Optional[float] = None
         self.last_health_t: Optional[float] = None
 
@@ -88,11 +177,24 @@ class SafetyStopFilter:
         return self.front_blocked, self.rear_blocked
 
     def update_tilt(self, q_xyzw) -> Optional[float]:
-        tilt, pitch = tilt_and_pitch_deg_from_quat(q_xyzw)
-        if tilt is not None:
-            self.tilt_deg = tilt
-            self.pitch_deg = pitch
-        return tilt
+        rot = quat_to_rot(q_xyzw)
+        if rot is None:
+            return None
+        self.up_body = rot[2, :].copy()
+        self.tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(rot[2, 2])))))
+        self.pitch_deg = -math.degrees(math.asin(max(-1.0, min(1.0, float(rot[2, 0])))))
+        return self.tilt_deg
+
+    def update_pose(self, x: float, y: float, q_xyzw, now_sec: float) -> Optional[float]:
+        """Update 3D tilt, body uphill vector, and verified safe-breadcrumb trail from /odom/slam."""
+        rot = quat_to_rot(q_xyzw)
+        if rot is None:
+            return None
+        self.up_body = rot[2, :].copy()
+        self.tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(rot[2, 2])))))
+        self.pitch_deg = -math.degrees(math.asin(max(-1.0, min(1.0, float(rot[2, 0])))))
+        self.retreat.update_pose(x, y, rot, self.tilt_deg, now_sec)
+        return self.tilt_deg
 
     def update_health(self, healthy: bool, now_sec: float):
         self.slam_healthy = bool(healthy)
@@ -113,12 +215,18 @@ class SafetyStopFilter:
     def filter_cmd(self, vx: float, wz: float, now_sec: float) -> Tuple[float, float, bool, str]:
         """Gate autonomous (vx, wz); returns (out_vx, out_wz, stopped, reason)."""
         reason = self.hard_stop_reason(now_sec)
+        # non-tilt hard stops (SLAM unhealthy / LiDAR stale / extreme >= 38 deg rollover) halt everything
+        if reason and (not reason.startswith('tilt ') or self.tilt_deg >= 38.0):
+            self.retreat.reset()
+            return 0.0, 0.0, True, reason
+        # trigger or continue safe-breadcrumb uphill retreat when tilted into a restricted slope
+        if self.retreat.active or ((vx != 0.0 or wz != 0.0) and self.retreat.maybe_start(self.tilt_deg, now_sec)):
+            return self.retreat.compute_cmd(self.up_body, self.front_blocked, self.rear_blocked)
         if reason:
-            # allow pure straight uphill reversing if nose-down momentum briefly pushed past max_tilt_deg
+            # without breadcrumbs, still allow slow uphill motion (up_body[0]*vx > 0) to escape < 38 deg tilt
             uphill_rescue = (
-                reason.startswith('tilt ') and self.tilt_deg < 38.0
-                and self.pitch_deg >= self.max_downhill_pitch_deg
-                and vx < 0.0 and abs(wz) < 0.05
+                (float(self.up_body[0]) * vx) > 0.02 and abs(wz) <= 0.65
+                and not (vx > 0.0 and self.front_blocked) and not (vx < 0.0 and self.rear_blocked)
             )
             if not uphill_rescue:
                 return 0.0, 0.0, True, reason
@@ -174,12 +282,27 @@ def main(args=None):
             self.cmd_pub = self.create_publisher(Twist, p('cmd_out_topic'), 10)
             self.stop_pub = self.create_publisher(Bool, p('stop_topic'), 10)
             self.marker_pub = self.create_publisher(MarkerArray, p('marker_topic'), 10)
-            self.create_subscription(Twist, p('cmd_in_topic'), lambda m: self._publish_cmd(*self.filt.filter_cmd(m.linear.x, m.angular.z, self._now())), 10)
+            self.create_subscription(Twist, p('cmd_in_topic'), self._on_cmd, 10)
             self.create_subscription(PointCloud2, p('cloud_topic'), self._on_cloud, qos_profile_sensor_data)
-            self.create_subscription(Odometry, p('odom_topic'), lambda m: self.filt.update_tilt([m.pose.pose.orientation.x, m.pose.pose.orientation.y, m.pose.pose.orientation.z, m.pose.pose.orientation.w]), 10)
+            self.create_subscription(
+                Odometry, p('odom_topic'),
+                lambda m: self.filt.update_pose(
+                    m.pose.pose.position.x, m.pose.pose.position.y,
+                    [m.pose.pose.orientation.x, m.pose.pose.orientation.y, m.pose.pose.orientation.z, m.pose.pose.orientation.w],
+                    self._now(),
+                ),
+                10,
+            )
             self.create_subscription(Bool, p('health_topic'), lambda m: self.filt.update_health(m.data, self._now()), 10)
             self.last_vx, self.last_wz, self.nav_active, self.last_reason = 0.0, 0.0, False, ''
+            self._last_nav_t: Optional[float] = None  # last time Nav2 commanded non-zero motion
             self.create_timer(0.1, self._watchdog)
+
+        def _on_cmd(self, msg: Twist):
+            now = self._now()
+            if msg.linear.x != 0.0 or msg.angular.z != 0.0:
+                self._last_nav_t = now
+            self._publish_cmd(*self.filt.filter_cmd(msg.linear.x, msg.angular.z, now))
 
         def _now(self) -> float:
             return self.get_clock().now().nanoseconds * 1e-9
@@ -230,8 +353,9 @@ def main(args=None):
                 caution = (mid == 0) and f.crest_caution
                 r, g, b, a = (
                     (1.0, 0.15, 0.15, 0.35) if blocked else
-                    ((1.0, 0.70, 0.10, 0.30) if hard_stop else
-                     ((0.15, 0.75, 1.0, 0.30) if caution else (0.15, 0.90, 0.25, 0.22)))
+                    ((0.75, 0.20, 1.0, 0.35) if f.retreat.active else
+                     ((1.0, 0.70, 0.10, 0.30) if hard_stop else
+                      ((0.15, 0.75, 1.0, 0.30) if caution else (0.15, 0.90, 0.25, 0.22))))
                 )
                 m.color.r, m.color.g, m.color.b, m.color.a = r, g, b, a
                 arr.markers.append(m)
@@ -241,12 +365,25 @@ def main(args=None):
             now = self._now()
             hard = self.filt.hard_stop_reason(now)
             self.stop_pub.publish(Bool(data=bool(hard) or self.filt.front_blocked or self.filt.rear_blocked))
+            # if autonomous drive was active recently (even if Nav2 paused on collision-ahead),
+            # trigger safe-breadcrumb retreat immediately whenever tilt enters the restricted zone
+            recent_nav = self._last_nav_t is not None and (now - self._last_nav_t) <= 5.0
+            if recent_nav and not self.filt.retreat.active and (not hard or hard.startswith('tilt ')):
+                self.filt.retreat.maybe_start(self.filt.tilt_deg, now)
             self._publish_markers(bool(hard))
+            # pump active safe-breadcrumb retreat at 10 Hz until back on safe ground (or nav idle > 5 s)
+            if self.filt.retreat.active:
+                if not recent_nav:
+                    self.filt.retreat.reset()
+                    self._publish_cmd(0.0, 0.0, False, '')
+                else:
+                    self._publish_cmd(*self.filt.filter_cmd(self.last_vx, self.last_wz, now))
+                return
             # if autonomous drive is moving and a hazard trips, clamp/zero velocity immediately
             if self.nav_active:
                 vx, wz, stopped, reason = self.filt.filter_cmd(self.last_vx, self.last_wz, now)
-                if stopped:
-                    self._publish_cmd(vx, wz, True, reason)
+                if stopped or self.filt.retreat.active:
+                    self._publish_cmd(vx, wz, stopped, reason)
 
     rclpy.init(args=args)
     node = SafetyStopNode()
