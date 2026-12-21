@@ -57,6 +57,7 @@ optional launch arguments:
 * `enable_lidar:=true|false` - toggle simulated 3D LiDAR and `/lidar/points` bridge
 * `enable_imu:=true|false` - toggle simulated LiDAR IMU and `/lidar/imu` bridge
 * `enable_camera:=true|false` - toggle simulated RGB-D camera and `/camera/*` bridges
+* `publish_odom_tf:=true|false` - toggle Gazebo `DiffDrive` `odom -> base_footprint` TF bridge (automatically set to `false` by `start_sim_system.sh` when a SLAM backend is active)
 * `gz_flags:='-r -s --headless-rendering'` - run Gazebo server headlessly without a GUI window
 * `world:=<preset|path>` - world preset name (`empty`, `slam_yard`) or path to a custom `.sdf` file
 

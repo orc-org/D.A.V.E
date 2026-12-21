@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # live-sim SLAM backend for FAST-LIO2 (sourced by start_sim_system.sh).
 # backend contract: slam_check, slam_requires, slam_start <repo_dir>, slam_stop.
+# canonical Layer 1 outputs: /slam/odometry, /slam/cloud_registered, /slam/path.
 
 slam_requires() { echo "lidar imu"; }
 
@@ -41,9 +42,13 @@ while time.monotonic() < end and not (s['t'] >= 2.0 and s['c'] >= 2):
 n.destroy_node(); rclpy.shutdown()
 PY
 
+    # remap FAST-LIO2 outputs onto canonical Layer 1 SLAM topics
     ros2 run fast_lio fastlio_mapping --ros-args \
         --params-file "$repo_dir/scripts/slam/fast_lio/sim_l2.yaml" \
-        -p use_sim_time:=true > /tmp/slam_fast_lio.log 2>&1 &
+        -p use_sim_time:=true \
+        -r /Odometry:=/slam/odometry \
+        -r /cloud_registered:=/slam/cloud_registered \
+        -r /path:=/slam/path > /tmp/slam_fast_lio.log 2>&1 &
     SLAM_PIDS+=("$!")
     SLAM_CHECKS+=("fastlio_mapping:$!:/tmp/slam_fast_lio.log")
 

@@ -79,6 +79,10 @@ if [ "$SLAM" != "none" ]; then
         echo "error: SLAM backend '$SLAM' unavailable: $SLAM_CHECK_MSG" >&2
         exit 1
     fi
+    # yield Gazebo's odom -> base_footprint TF when a SLAM backend is active (unless overridden on CLI)
+    if [[ " ${LAUNCH_ARGS[*]} " != *" publish_odom_tf:="* ]]; then
+        LAUNCH_ARGS=("publish_odom_tf:=false" "${LAUNCH_ARGS[@]}")
+    fi
 fi
 
 # FastDDS Hybrid Profile (disables broken SHM, enables local multicast for unlimited nodes + unicast antenna peers)

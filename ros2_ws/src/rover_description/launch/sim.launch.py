@@ -59,11 +59,12 @@ def generate_launch_description():
         en_lidar = _as_bool(LaunchConfiguration('enable_lidar').perform(context))
         en_imu = _as_bool(LaunchConfiguration('enable_imu').perform(context))
         en_camera = _as_bool(LaunchConfiguration('enable_camera').perform(context))
+        pub_odom_tf = _as_bool(LaunchConfiguration('publish_odom_tf').perform(context))
         gz_flags_val = LaunchConfiguration('gz_flags').perform(context).strip()
         world_path = _resolve_world(pkg_rover_description, LaunchConfiguration('world').perform(context).strip())
         w_name = _world_name(world_path)
 
-        # expand xacro with requested sensor toggles
+        # expand xacro with requested sensor and tf toggles
         xacro_path = os.path.join(pkg_rover_description, 'urdf', 'rover.urdf.xacro')
         robot_description_raw = xacro.process_file(
             xacro_path,
@@ -71,6 +72,7 @@ def generate_launch_description():
                 'enable_lidar': 'true' if en_lidar else 'false',
                 'enable_imu': 'true' if en_imu else 'false',
                 'enable_camera': 'true' if en_camera else 'false',
+                'publish_odom_tf': 'true' if pub_odom_tf else 'false',
             },
         ).toxml()
 
@@ -79,10 +81,11 @@ def generate_launch_description():
             '/cmd_vel_sim@geometry_msgs/msg/Twist]ignition.msgs.Twist',
             '/odom@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
             '/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
-            '/tf@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
             '/joint_states@sensor_msgs/msg/JointState[ignition.msgs.Model',
             f'{gt_topic}@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
         ]
+        if pub_odom_tf:
+            bridge_args.append('/tf@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V')
         bridge_remaps = [(gt_topic, '/sim/ground_truth_poses')]
         if en_lidar:
             bridge_args.append('/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked')
@@ -247,6 +250,11 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_lidar', default_value='true', description='Enable simulated 3D LiDAR'),
         DeclareLaunchArgument('enable_imu', default_value='true', description='Enable simulated LiDAR IMU'),
         DeclareLaunchArgument('enable_camera', default_value='true', description='Enable simulated RGB-D camera'),
+        DeclareLaunchArgument(
+            'publish_odom_tf',
+            default_value='true',
+            description='Bridge Gazebo DiffDrive odom -> base_footprint TF (set false when SLAM owns odom TF)',
+        ),
         DeclareLaunchArgument(
             'world',
             default_value=default_world_path,
