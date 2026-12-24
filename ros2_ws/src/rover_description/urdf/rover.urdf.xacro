@@ -2,6 +2,7 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dave_rover">
 
   <!-- configuration and external parameters -->
+  <xacro:arg name="enable_arm" default="false" />
   <xacro:property name="config_path" value="$(find rover_description)/config/physical_params.yaml" />
   <xacro:property name="params" value="${xacro.load_yaml(config_path)['robot_dimensions']}" />
 
@@ -34,6 +35,7 @@
   <material name="chassis_orange"><color rgba="0.95 0.45 0.05 1.0"/></material>
   <material name="tire_black"><color rgba="0.1 0.1 0.1 1.0"/></material>
   <material name="rim_grey"><color rgba="0.4 0.4 0.4 1.0"/></material>
+  <material name="arm_grey"><color rgba="0.35 0.38 0.42 1.0"/></material>
   <material name="blue"><color rgba="0 0.4 0.8 1.0"/></material>
   <material name="red"><color rgba="0.8 0.1 0.1 1.0"/></material>
   <material name="green"><color rgba="0.1 0.8 0.1 1.0"/></material>
@@ -117,8 +119,9 @@
   <!-- simulated LiDAR, IMU and depth camera (SLAM sensor contract) -->
   <xacro:include filename="sensors.xacro" />
 
-  <!-- robotic arm and manipulator (modular component) -->
-  <!-- to attach the robotic arm, simply uncomment the line below: -->
-  <!-- <xacro:include filename="rover_arm.xacro" /> -->
+  <!-- front-mounted robotic arm (enable with enable_arm:=true) -->
+  <xacro:if value="$(arg enable_arm)">
+    <xacro:include filename="rover_arm.xacro" />
+  </xacro:if>
 
 </robot>

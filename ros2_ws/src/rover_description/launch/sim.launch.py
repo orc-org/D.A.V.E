@@ -1,10 +1,9 @@
 import os
-import xacro
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import Command, LaunchConfiguration, PythonExpression
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
@@ -26,15 +25,17 @@ def generate_launch_description():
     use_drive_node = LaunchConfiguration('use_drive_node')
     use_sim_stack = LaunchConfiguration('use_sim_stack')
     use_sim_time = LaunchConfiguration('use_sim_time')
+    enable_arm = LaunchConfiguration('enable_arm')
     world = LaunchConfiguration('world')
     gz_flags = LaunchConfiguration('gz_flags')
 
     # default world path (sdf for modern gazebo)
     default_world_path = os.path.join(pkg_rover_description, 'worlds', 'empty.sdf')
 
-    # path to xacro file and processing into urdf string
+    # path to xacro file and dynamic urdf string (respects enable_arm launch argument)
     xacro_path = os.path.join(pkg_rover_description, 'urdf', 'rover.urdf.xacro')
-    robot_description_raw = xacro.process_file(xacro_path).toxml()
+    robot_description_cmd = Command(['xacro ', xacro_path, ' enable_arm:=', enable_arm])
+    robot_description_raw = ParameterValue(robot_description_cmd, value_type=str)
 
     # path to rviz config
     rviz_config_path = os.path.join(pkg_rover_description, 'rviz', 'default.rviz')
@@ -66,7 +67,7 @@ def generate_launch_description():
         package='ros_gz_sim',
         executable='create',
         arguments=[
-            '-string', robot_description_raw,
+            '-string', robot_description_cmd,
             '-name', 'dave_rover',
             '-z', '0.25'
         ],
@@ -222,6 +223,11 @@ def generate_launch_description():
             'gz_flags',
             default_value='-r',
             description="Gazebo flags: '-r' (GUI) or '-r -s --headless-rendering' (server only)"
+        ),
+        DeclareLaunchArgument(
+            'enable_arm',
+            default_value='false',
+            description='Attach front-mounted robotic arm in Gazebo (default false keeps SLAM LiDAR FOV clear)'
         ),
         DeclareLaunchArgument(
             'world',

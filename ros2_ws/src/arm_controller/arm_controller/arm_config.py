@@ -142,15 +142,15 @@ def parse_arm_config(raw: Dict[str, Any]) -> ArmConfig:
 
 
 def default_arm_config_path() -> Path:
-    """Resolve config/arm_config.yaml from installed package share or local source tree."""
+    """Resolve config/arm_config.yaml from rover_description package share or local source tree."""
     try:
         from ament_index_python.packages import get_package_share_directory
-        installed = Path(get_package_share_directory('arm_controller')) / 'config' / 'arm_config.yaml'
+        installed = Path(get_package_share_directory('rover_description')) / 'config' / 'arm_config.yaml'
         if installed.is_file():
             return installed
     except Exception:
         pass
-    return Path(__file__).resolve().parents[1] / 'config' / 'arm_config.yaml'
+    return Path(__file__).resolve().parents[2] / 'rover_description' / 'config' / 'arm_config.yaml'
 
 
 def load_arm_config(path: Optional[os.PathLike] = None) -> ArmConfig:

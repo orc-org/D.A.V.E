@@ -15,6 +15,7 @@ install(DIRECTORY
 
 # install executable python scripts
 install(PROGRAMS
+  scripts/arm_pose_preview.py
   scripts/sim_drive_bridge.py
   scripts/sim_sensor_bridge.py
   DESTINATION lib/${PROJECT_NAME}
