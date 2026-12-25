@@ -12,6 +12,7 @@ def _healthy_filter() -> SafetyStopFilter:
     cfg = Path(__file__).resolve().parents[1] / 'config' / 'safety_stop.yaml'
     params = yaml.safe_load(cfg.read_text(encoding='utf-8'))['safety_stop']['ros__parameters']
     keys = [k for k in inspect.signature(SafetyStopFilter.__init__).parameters if k != 'self']
+    params['min_scan_points'] = 1  # the hand-made clouds below only have a few points
     filt = SafetyStopFilter(**{k: params[k] for k in keys})
     filt.update_health(True, now_sec=10.0)
     # flat ground points well below corridor z_min (-0.35 m)
