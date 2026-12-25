@@ -20,5 +20,12 @@ gnss_map_align:
     initial_yaw_deg: 0.0
     pos_alpha: 0.15
     yaw_alpha: 0.15
+    # heading = least-squares fit between the last heading_window_m of SLAM track and GPS track.
+    # it takes over from initial_yaw_deg once the track is min_baseline_m long and its expected error is
+    # below max_heading_std_deg: about 3-5 m of driving at 0.3 m GPS sigma, 15 m at 1 m, 35 m at 2.5 m.
+    # Send GPS goals after the "map heading locked" log line.
     min_baseline_m: 3.0
+    track_spacing_m: 1.0
+    heading_window_m: 60.0
+    max_heading_std_deg: 10.0
     max_gps_std_m: 5.0

@@ -61,3 +61,55 @@ def test_aligner_rejects_no_fix_and_high_std():
     assert not al.update(51.46, -112.70, status=-1, odom_xy=(0.0, 0.0), gps_std_m=0.5)
     assert not al.update(51.46, -112.70, status=0, odom_xy=(0.0, 0.0), gps_std_m=12.0)
     assert al.datum is None and not al.aligned
+
+
+def _drive(al, start_yaw_deg, dist_m, gps_std=0.02, gps_error=lambda s: (0.0, 0.0), x0=0.0):
+    """Drive a gentle S; odom +X is start_yaw_deg from east. Returns (heading error deg, largest map jump m)."""
+    yaw, step = math.radians(start_yaw_deg), 0.15
+    east = north = s = jump = 0.0
+    while s < dist_m:
+        course = yaw + 0.6 * math.sin(s / 15.0)
+        east, north, s = east + step * math.cos(course), north + step * math.sin(course), s + step
+        odom = (x0 + math.cos(yaw) * east + math.sin(yaw) * north, -math.sin(yaw) * east + math.cos(yaw) * north)
+
+        def rover_in_map():
+            c, sn = math.cos(al.yaw), math.sin(al.yaw)
+            return al.tx + c * odom[0] - sn * odom[1], al.ty + sn * odom[0] + c * odom[1]
+
+        before = rover_in_map() if al.aligned else None
+        de, dn = gps_error(s)
+        al.update(*_enu_to_wgs84(east + de, north + dn, 51.46, -112.70), 0, odom, gps_std)
+        if before is not None:
+            jump = max(jump, math.dist(before, rover_in_map()))
+    return abs(math.degrees((al.yaw - yaw + math.pi) % (2.0 * math.pi) - math.pi)), jump
+
+
+def test_heading_is_right_within_10_m_whatever_way_the_rover_starts():
+    for start in (0.0, 45.0, 90.0, 180.0, -135.0):
+        al = _make_aligner()
+        error, _ = _drive(al, start, 10.0)
+        assert al.heading_locked and error < 1.0, (start, error)
+
+
+def test_heading_waits_for_a_longer_track_when_gps_is_noisy():
+    al = _make_aligner()
+    _drive(al, 90.0, 5.0, gps_std=2.0)
+    assert not al.heading_locked and al.yaw == 0.0
+    al = _make_aligner()
+    _drive(al, 90.0, 60.0, gps_std=2.0)
+    assert al.heading_locked
+
+
+def test_rover_does_not_jump_in_map_when_heading_changes():
+    # slow 1.5 m GPS wander, rover 500 m from the odom origin so any heading change has a long lever arm
+    al = _make_aligner()
+    _, jump = _drive(al, 0.0, 150.0, 1.5, lambda s: (1.5 * math.sin(s / 20.0), 1.5 * math.cos(s / 13.0)), x0=500.0)
+    assert al.heading_locked and jump < 0.6, jump
+
+
+def test_track_restarts_after_slam_relocalises():
+    al = _make_aligner()
+    _drive(al, 0.0, 30.0)
+    lat, lon = _enu_to_wgs84(40.0, 0.0, 51.46, -112.70)
+    al.update(lat, lon, 0, (100.0, 100.0), 0.02)
+    assert len(al._track) == 1
