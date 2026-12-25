@@ -33,6 +33,7 @@ class ElevationTraversabilityMap:
         confirm_range_m: float = 7.0, range_weight_half_m: float = 4.0,
         tilt_rate_range_gain: float = 5.0,
         dropoff_caution_cost: int = 85, dropoff_confirm_scans: int = 3,
+        overhead_clearance_m: float = 1.5,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
@@ -43,6 +44,7 @@ class ElevationTraversabilityMap:
         self.max_slope_deg = max(self.free_slope_deg + 1.0, float(max_slope_deg))  # slopes at/above this score 100 (lethal)
         self.slope_cost_exp = max(0.5, float(slope_cost_exponent))  # >1 keeps mild slopes cheap and steep ramps costly
         self.max_step_m = float(max_step_m)  # vertical step or single-tile height span cutoff for lethal (m)
+        self.overhead_m = max(0.5, float(overhead_clearance_m))  # returns this far above a tile's ground are overhead (m)
         self.max_roughness_m = max(1e-3, float(max_roughness_m))  # height std-dev cutoff for lethal rubble (m)
         # chassis self-mask half-extents (x, y) and height cap (z)
         self.self_x, self.self_y, self.self_z = float(self_filter_x_m), float(self_filter_y_m), float(self_filter_z_m)
@@ -164,6 +166,8 @@ class ElevationTraversabilityMap:
         flat = gy[in_grid] * self.nx + gx[in_grid]
         z = pts[in_grid, 2]
         r_in = r_xy[in_grid]
+        keep = self._drop_overhead(flat, z, float(rz))
+        flat, z, r_in = flat[keep], z[keep], r_in[keep]
         # inverse-distance confidence weight so close scans rapidly override older far grazing hits
         w_pt = 1.0 / (1.0 + (r_in / self.range_weight_half_m) ** 2)
         n_cells = self.ny * self.nx
@@ -208,6 +212,23 @@ class ElevationTraversabilityMap:
             (w_old * zmax_cur + w_new * scan_max[touched]) / w_tot,
         )
         hits_f[touched] = np.minimum(w_tot, self.max_hits)
+
+    def _drop_overhead(self, flat: np.ndarray, z: np.ndarray, rz: float) -> np.ndarray:
+        """Return a mask of points that are not overhead (branch, bridge) above ground seen in the same tile.
+
+        Nothing within overhead_m of the rover's own height counts as overhead, so a tile whose stored
+        ground is too low (stray returns, ledge, SLAM height drift) cannot hide what stands there now.
+        """
+        cells, idx = np.unique(flat, return_inverse=True)
+        low = np.full(cells.size, np.inf)
+        np.minimum.at(low, idx, z)
+        hits, zmean, zmin = self.hits.ravel()[cells], self.z_mean.ravel()[cells], self.z_min.ravel()[cells]
+        # tiles that had only seen the overhead object so far: forget it now that there is ground below
+        only_overhead = (hits > 0) & (zmin > np.maximum(low, rz) + self.overhead_m)
+        self.hits.ravel()[cells[only_overhead]] = 0.0
+        known = (hits >= 2.0) & ~only_overhead
+        ground = np.maximum(np.minimum(low, np.where(known, zmean, np.inf)), rz)
+        return z <= ground[idx] + self.overhead_m
 
     def compute_occupancy(self) -> np.ndarray:
         """Compute OccupancyGrid int8 values: -1 unknown, 0 free, 1-99 cost, 100 lethal."""
@@ -376,6 +397,7 @@ def main(args=None):
                 'min_points_per_cell': 1, 'max_hits_per_cell': 20.0,
                 'free_slope_deg': 5.0, 'max_slope_deg': 22.0, 'slope_cost_exponent': 1.5,
                 'max_step_m': 0.22, 'max_roughness_m': 0.08,
+                'overhead_clearance_m': 1.5,
                 'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
                 'rolling': True,
                 'max_range_m': 12.0, 'min_dynamic_range_m': 4.5,
