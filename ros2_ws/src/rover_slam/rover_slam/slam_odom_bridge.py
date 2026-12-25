@@ -91,26 +91,57 @@ def sensor_to_base_twist(
 
 
 class SlamPoseGuard:
-    """Rejects non-finite poses, implausible single-step jumps, and stale streams."""
+    """Rejects non-finite poses, steps the rover could not have driven, and stale streams.
 
-    def __init__(self, max_jump_m: float = 2.0, max_jump_rad: float = 1.0, timeout_sec: float = 1.0):
-        self.max_jump_m = float(max_jump_m)
-        self.max_jump_rad = float(max_jump_rad)
+    The allowed step grows with the time since the last accepted pose, so a pose that comes back
+    after a SLAM gap is judged by how far the rover could have moved, not by a fixed distance.
+    """
+
+    def __init__(
+        self, max_jump_m: float = 0.5, max_jump_rad: float = 1.0, timeout_sec: float = 1.0,
+        max_speed_mps: float = 3.0, max_yaw_rate_rps: float = 3.0, recovery_poses: int = 5,
+    ):
+        self.max_jump_m = float(max_jump_m)  # SLAM correction allowed on top of the driven distance (m)
+        self.max_jump_rad = float(max_jump_rad)  # same for rotation (rad)
         self.timeout_sec = float(timeout_sec)
+        self.max_speed_mps = float(max_speed_mps)
+        self.max_yaw_rate_rps = float(max_yaw_rate_rps)
+        self.recovery_poses = max(1, int(recovery_poses))  # agreeing poses needed after a gap
+        self._recovery: Optional[Tuple[np.ndarray, np.ndarray, float]] = None  # last pose seen while recovering
+        self._recovery_count = 0
         self.last_t: Optional[np.ndarray] = None
         self.last_r: Optional[np.ndarray] = None
         self.last_rx_sec: Optional[float] = None
 
+    def _step_error(self, t0: np.ndarray, r0: np.ndarray, t: np.ndarray, r: np.ndarray, dt_sec: float) -> str:
+        """Return why the step (t0, r0) -> (t, r) is not drivable in dt_sec, or '' if it is."""
+        dt_sec = max(0.0, dt_sec)
+        d_m, lim_m = float(np.linalg.norm(t - t0)), self.max_jump_m + self.max_speed_mps * dt_sec
+        if d_m > lim_m:
+            return f'translation jump {d_m:.2f} m > {lim_m:.2f} m in {dt_sec:.2f} s'
+        d_rad, lim_rad = rotation_angle_rad(r0, r), self.max_jump_rad + self.max_yaw_rate_rps * dt_sec
+        if d_rad > lim_rad:
+            return f'rotation jump {d_rad:.2f} rad > {lim_rad:.2f} rad in {dt_sec:.2f} s'
+        return ''
+
     def validate(self, t: np.ndarray, r: Optional[np.ndarray], now_sec: float) -> Tuple[bool, str]:
         if r is None or not np.all(np.isfinite(t)) or not np.all(np.isfinite(r)):
+            self._recovery, self._recovery_count = None, 0
             return False, 'non-finite pose or invalid quaternion'
         if self.last_t is not None and self.last_r is not None:
-            dt_m = float(np.linalg.norm(t - self.last_t))
-            if dt_m > self.max_jump_m:
-                return False, f'translation jump {dt_m:.2f} m > {self.max_jump_m:.2f} m'
-            d_rad = rotation_angle_rad(self.last_r, r)
-            if d_rad > self.max_jump_rad:
-                return False, f'rotation jump {d_rad:.2f} rad > {self.max_jump_rad:.2f} rad'
+            error = self._step_error(self.last_t, self.last_r, t, r, now_sec - self.last_rx_sec)
+            if error:
+                self._recovery, self._recovery_count = None, 0
+                return False, error
+            if self.is_stale(now_sec):
+                # after a gap one plausible pose is not enough: wait for a few that agree with each other
+                prev = self._recovery
+                agrees = prev is not None and not self._step_error(prev[0], prev[1], t, r, now_sec - prev[2])
+                self._recovery_count = self._recovery_count + 1 if agrees else 1
+                self._recovery = (t.copy(), r.copy(), float(now_sec))
+                if self._recovery_count < self.recovery_poses:
+                    return False, f'recovering after SLAM gap ({self._recovery_count}/{self.recovery_poses})'
+        self._recovery, self._recovery_count = None, 0
         self.last_t = t.copy()
         self.last_r = r.copy()
         self.last_rx_sec = float(now_sec)
@@ -142,8 +173,11 @@ def main(args=None):
             self.declare_parameter('base_frame', 'base_footprint')
             self.declare_parameter('sensor_frame', 'lidar_imu_link')
             self.declare_parameter('publish_slam_origin_tf', True)
-            self.declare_parameter('max_jump_m', 2.0)
+            self.declare_parameter('max_jump_m', 0.5)
             self.declare_parameter('max_jump_rad', 1.0)
+            self.declare_parameter('max_speed_mps', 3.0)
+            self.declare_parameter('max_yaw_rate_rps', 3.0)
+            self.declare_parameter('recovery_poses', 5)
             self.declare_parameter('timeout_sec', 1.0)
 
             self.odom_frame = self.get_parameter('odom_frame').value
@@ -154,6 +188,9 @@ def main(args=None):
             self.guard = SlamPoseGuard(
                 max_jump_m=self.get_parameter('max_jump_m').value,
                 max_jump_rad=self.get_parameter('max_jump_rad').value,
+                max_speed_mps=self.get_parameter('max_speed_mps').value,
+                max_yaw_rate_rps=self.get_parameter('max_yaw_rate_rps').value,
+                recovery_poses=self.get_parameter('recovery_poses').value,
                 timeout_sec=self.get_parameter('timeout_sec').value,
             )
 
