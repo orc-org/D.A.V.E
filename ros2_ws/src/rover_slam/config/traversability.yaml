@@ -39,6 +39,12 @@ traversability_node:
     max_slope_deg: 22.0
     slope_cost_exponent: 1.5  # >1 keeps gentle 5..10 deg slopes cheap while ramping 15..21 deg sharply
     max_step_m: 0.22
+    # curb: a sharp rise of max_curb_m or more that is level on both sides. Averaged into 0.30 m tiles it looks
+    #       like a short ramp, so the slope and step checks miss it below ~0.25 m. Default is just under the
+    #       0.15 m wheel radius. A curb costs curb_cost but can still be climbed if there is no better way:
+    #         0 = check off, 80 = about the same as a 20 deg slope, 100 = lethal (never drive over a curb)
+    max_curb_m: 0.14
+    curb_cost: 80
     max_roughness_m: 0.08
     # returns this far above the ground of the same tile are overhead (branch, bridge) and ignored
     overhead_clearance_m: 1.5
