@@ -14,7 +14,7 @@
     };
 
     const pubs = { preset: null, target: null, jog: null, joint: null, estop: null };
-    const subs = { status: null, hwState: null };
+    const subs = { status: null, hwState: null, hwTelem: null };
     let estopActive = false;
     let currentQ = { shoulder_pitch: -1.396, elbow_pitch: 2.182, wrist_roll: 0.0, gripper: 0.0 };  // stowed default
     let targetXZ = { x: 0.95, z: 0.35 };  // draggable workspace target in base_link (m)
@@ -26,6 +26,12 @@
     let joyVec = { x: 0.0, z: 0.0 };
     let joyTimer = null;
     const JOY_MAX_VEL = 0.25;  // max Cartesian jog speed (m/s)
+
+    // gamepad arm-mode state (locks out wheel driving in app.js when active)
+    window.armGamepadActive = false;
+    let gpTimer = null;
+    let gpPrevBtns = {};  // tracks previous button states for edge-triggered presets/E-stop
+    let gpWasMoving = false;  // sends one zero-twist when sticks return to deadzone
 
     const $ = (id) => document.getElementById(id);
 
@@ -58,12 +64,92 @@
         }));
     }
 
-    function publishJog(vx, vz) {
+    function publishJog(vx, vz, vRoll = 0.0, vGrip = 0.0) {
         if (!pubs.jog) return;
         pubs.jog.publish(new ROSLIB.Message({
             linear: { x: vx, y: 0.0, z: vz },
-            angular: { x: 0.0, y: 0.0, z: 0.0 },
+            angular: { x: vRoll, y: vGrip, z: 0.0 },
         }));
+    }
+
+    function toggleEstop() {
+        estopActive = !estopActive;
+        if (pubs.estop) pubs.estop.publish(new ROSLIB.Message({ data: estopActive }));
+        const estopBtn = $('btn-arm-estop');
+        if (estopBtn) estopBtn.textContent = estopActive ? 'CLEAR ARM E-STOP' : 'ARM E-STOP';
+    }
+
+    // --- live per-joint motor health strip (/arm/hw_telemetry) ---
+    function renderMotorTelemetry(data) {
+        const wdOk = Boolean(data.watchdog_ok && data.cmd_fresh !== false);
+        const backend = String(data.backend || 'sim').toUpperCase();
+        setBadge('arm-wd-badge', wdOk ? `OK (${backend})` : `HOLD (${backend})`, wdOk ? '#22c55e' : '#f59e0b');
+        if (typeof data.hw_armed === 'boolean') {
+            setBadge('arm-hw-armed-badge', data.hw_armed ? 'ARMED' : 'DISARMED', data.hw_armed ? '#22c55e' : '#ef4444');
+        } else {
+            setBadge('arm-hw-armed-badge', backend === 'MOCK_SIM' ? 'SIM' : 'N/A', '#38bdf8');
+        }
+        const grid = $('arm-motor-health-grid');
+        const joints = data.joints || {};
+        const names = Object.keys(joints);
+        if (!grid || names.length === 0) return;
+        grid.innerHTML = '';
+        for (const name of names) {
+            const j = joints[name] || {};
+            const temp = Number(j.temp ?? 0);
+            const curr = Number(j.c ?? 0);
+            const err = Number(j.err ?? 0);
+            const posTxt = name === 'gripper' ? `${(Number(j.p ?? 0) * 100).toFixed(1)} cm` : `${(Number(j.p ?? 0) * 180 / Math.PI).toFixed(1)}°`;
+            const tempColor = temp >= 70 ? '#ef4444' : (temp >= 55 ? '#f59e0b' : '#22c55e');
+            const errColor = err !== 0 ? '#ef4444' : '#22c55e';
+            const card = document.createElement('div');
+            card.className = 'glass-panel';
+            card.style.cssText = `padding: 6px 10px; border-left: 3px solid ${err !== 0 ? '#ef4444' : tempColor}; display: flex; flex-direction: column; gap: 2px;`;
+            card.innerHTML =
+                `<div style="display:flex;justify-content:space-between;"><strong style="color:#e2e8f0;">${name}</strong><span style="color:${errColor};font-weight:bold;">${err !== 0 ? `ERR ${err}` : 'OK'}</span></div>` +
+                `<div style="display:flex;justify-content:space-between;color:#94a3b8;"><span>pos ${posTxt}</span><span>${curr.toFixed(1)} A</span><span style="color:${tempColor};">${temp.toFixed(0)}°C</span></div>`;
+            grid.appendChild(card);
+        }
+    }
+
+    // --- USB gamepad arm mode (locks out wheel drive in app.js while active) ---
+    function pollArmGamepad() {
+        if (!window.armGamepadActive || !navigator.getGamepads) return;
+        const pads = navigator.getGamepads();
+        let gp = null;
+        for (let i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { gp = pads[i]; break; } }
+        if (!gp) {
+            if (gpWasMoving) { publishJog(0, 0, 0, 0); gpWasMoving = false; }
+            return;
+        }
+        const dz = (v) => (Math.abs(v) < 0.12 ? 0.0 : v);
+        const vx = -dz(gp.axes[1] || 0) * JOY_MAX_VEL;      // L-Stick Y up -> claw +X forward
+        const vz = -dz(gp.axes[3] || 0) * JOY_MAX_VEL;      // R-Stick Y up -> claw +Z up
+        const vRoll = dz(gp.axes[2] || 0) * 1.2;            // R-Stick X -> wrist roll (rad/s)
+        const lb = Boolean(gp.buttons[4] && gp.buttons[4].pressed);
+        const rb = Boolean(gp.buttons[5] && gp.buttons[5].pressed);
+        const vGrip = (lb ? 0.06 : 0.0) - (rb ? 0.06 : 0.0);  // LB open / RB close (m/s)
+        const moving = Math.abs(vx) > 0 || Math.abs(vz) > 0 || Math.abs(vRoll) > 0 || Math.abs(vGrip) > 0;
+        if (moving) {
+            publishJog(vx, vz, vRoll, vGrip);
+            gpWasMoving = true;
+        } else if (gpWasMoving) {
+            publishJog(0, 0, 0, 0);
+            gpWasMoving = false;
+        }
+        // edge-triggered buttons: A=ready, B=ground_pickup, Y=stowed, Start=E-stop toggle
+        const edge = (idx) => {
+            const pressed = Boolean(gp.buttons[idx] && gp.buttons[idx].pressed);
+            const rising = pressed && !gpPrevBtns[idx];
+            gpPrevBtns[idx] = pressed;
+            return rising;
+        };
+        if (pubs.preset) {
+            if (edge(0)) pubs.preset.publish(new ROSLIB.Message({ data: 'ready' }));
+            if (edge(1)) pubs.preset.publish(new ROSLIB.Message({ data: 'ground_pickup' }));
+            if (edge(3)) pubs.preset.publish(new ROSLIB.Message({ data: 'stowed' }));
+        }
+        if (edge(9)) toggleEstop();
     }
 
     // --- 2D side-view workspace canvas (drag dot inside reachable ring) ---
@@ -275,10 +361,17 @@
         const estopBtn = $('btn-arm-estop');
         if (estopBtn && !estopBtn.dataset.bound) {
             estopBtn.dataset.bound = '1';
-            estopBtn.addEventListener('click', () => {
-                estopActive = !estopActive;
-                if (pubs.estop) pubs.estop.publish(new ROSLIB.Message({ data: estopActive }));
-                estopBtn.textContent = estopActive ? 'CLEAR ARM E-STOP' : 'ARM E-STOP';
+            estopBtn.addEventListener('click', toggleEstop);
+        }
+        const gpBtn = $('btn-arm-gamepad-mode');
+        if (gpBtn && !gpBtn.dataset.bound) {
+            gpBtn.dataset.bound = '1';
+            gpBtn.addEventListener('click', () => {
+                window.armGamepadActive = !window.armGamepadActive;
+                gpPrevBtns = {};
+                if (!window.armGamepadActive && gpWasMoving) { publishJog(0, 0, 0, 0); gpWasMoving = false; }
+                gpBtn.textContent = window.armGamepadActive ? 'GAMEPAD: ARM' : 'GAMEPAD: DRIVE';
+                gpBtn.className = window.armGamepadActive ? 'neon-btn-amber' : 'neon-btn-blue';
             });
         }
         const goXZ = $('btn-arm-go-xz');
@@ -356,14 +449,23 @@
             for (let i = 0; i < msg.name.length; i++) currentQ[msg.name[i]] = msg.position[i];
             drawWorkspace();
         });
+
+        subs.hwTelem = new ROSLIB.Topic({ ros, name: '/arm/hw_telemetry', messageType: 'std_msgs/msg/String' });
+        subs.hwTelem.subscribe((msg) => {
+            try { renderMotorTelemetry(JSON.parse(msg.data)); } catch (_) { /* ignore malformed telemetry */ }
+        });
+        if (!gpTimer) gpTimer = setInterval(pollArmGamepad, 100);
     };
 
     window.cleanupArmControl = function () {
         if (joyTimer) { clearInterval(joyTimer); joyTimer = null; }
+        if (gpTimer) { clearInterval(gpTimer); gpTimer = null; }
         for (const k of Object.keys(subs)) { if (subs[k]) { subs[k].unsubscribe(); subs[k] = null; } }
         for (const k of Object.keys(pubs)) pubs[k] = null;
         setBadge('arm-mode-badge', 'OFFLINE', '#94a3b8');
         setBadge('arm-keepout-badge', '--', '#94a3b8');
+        setBadge('arm-wd-badge', '--', '#94a3b8');
+        setBadge('arm-hw-armed-badge', '--', '#94a3b8');
     };
 
     document.addEventListener('DOMContentLoaded', () => {
