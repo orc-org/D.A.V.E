@@ -110,6 +110,21 @@ def test_rover_does_not_jump_in_map_when_heading_changes():
 def test_track_restarts_after_slam_relocalises():
     al = _make_aligner()
     _drive(al, 0.0, 30.0)
-    lat, lon = _enu_to_wgs84(40.0, 0.0, 51.46, -112.70)
-    al.update(lat, lon, 0, (100.0, 100.0), 0.02)
-    assert len(al._track) == 1
+    # SLAM frame jumps 100 m and turns 90 deg while the rover keeps driving east
+    for i in range(200):
+        s = 40.0 + 0.15 * i
+        al.update(*_enu_to_wgs84(s, 0.0, 51.46, -112.70), 0, (100.0, 100.0 - s), 0.02)
+    assert abs(math.degrees(al.yaw) - 90.0) < 2.0
+
+
+def test_one_bad_gps_fix_does_not_turn_the_heading():
+    for spike in (3.0, 5.0, 10.0):
+        al, worst, spiked = _make_aligner(), 0.0, False
+        for i in range(500):
+            s = 0.15 * i
+            bad = not spiked and s >= 40.0
+            # a fix is only sampled once per metre, so keep the spike up until the track has taken it
+            spiked = spiked or (bad and s >= 41.0)
+            al.update(*_enu_to_wgs84(s, spike if bad else 0.0, 51.46, -112.70), 0, (s, 0.0), 0.3)
+            worst = max(worst, abs(math.degrees(al.yaw)))
+        assert al.heading_locked and worst < 2.0, (spike, worst)

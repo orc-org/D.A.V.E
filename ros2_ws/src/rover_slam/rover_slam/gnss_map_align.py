@@ -55,10 +55,12 @@ class GnssMapAligner:
         self.max_heading_std = math.radians(float(max_heading_std_deg))
         # rows of (odom x, odom y, east, north, gps std)
         self._track: deque = deque(maxlen=max(3, int(round(float(heading_window_m) / self.track_spacing))))
+        self._misfits: list = []  # latest points in a row that do not fit the track
 
     def _update_heading(self, ox: float, oy: float, east: float, north: float, std_m: float):
         """Add a track point every track_spacing_m and refit yaw once the track supports it."""
-        if self._track and math.hypot(ox - self._track[-1][0], oy - self._track[-1][1]) < self.track_spacing:
+        last = self._misfits[-1] if self._misfits else self._track[-1] if self._track else None
+        if last is not None and math.hypot(ox - last[0], oy - last[1]) < self.track_spacing:
             return
         self._track.append((ox, oy, east, north, std_m))
         a = np.array(self._track)
@@ -73,14 +75,19 @@ class GnssMapAligner:
         yaw = math.atan2(
             float((odom[:, 0] * enu[:, 1] - odom[:, 1] * enu[:, 0]).sum()), float((odom * enu).sum())
         )
-        # SLAM re-localised or GPS multipath: the newest point no longer fits, so start a new track
+        # one or two points that do not fit are GPS multipath: leave them out. Three in a row mean SLAM
+        # re-localised, so start a new track from them
         c, s = math.cos(yaw), math.sin(yaw)
         miss = math.hypot(
             enu[-1, 0] - (c * odom[-1, 0] - s * odom[-1, 1]), enu[-1, 1] - (s * odom[-1, 0] + c * odom[-1, 1])
         )
         if miss > 1.0 + 4.0 * gps_std:
-            self._track = deque([self._track[-1]], maxlen=self._track.maxlen)
+            self._misfits.append(self._track.pop())
+            if len(self._misfits) >= 3:
+                self._track = deque(self._misfits, maxlen=self._track.maxlen)
+                self._misfits = []
             return
+        self._misfits = []
         gain = self.yaw_alpha if self.heading_locked else 1.0
         self.yaw = _wrap_pi(self.yaw + gain * _wrap_pi(yaw - self.yaw))
         self.heading_locked = True
