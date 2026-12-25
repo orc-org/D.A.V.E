@@ -90,6 +90,7 @@ class ArmHwBridgeNode(Node):
         super().__init__('arm_hw_bridge')
         self.declare_parameter('arm_config_path', '')
         self.declare_parameter('backend', 'mock_sim')  # 'mock_sim' or 'udp'
+        self.declare_parameter('bb_host', '')  # optional override for arm_config.yaml network.bb_host
         self.declare_parameter('initial_preset', 'stowed')
         self.declare_parameter('publish_wheel_zeros', False)  # true for standalone RViz without Gazebo
         self.declare_parameter('rate_hz', 50.0)
@@ -98,7 +99,8 @@ class ArmHwBridgeNode(Node):
         self._watchdog_s = float(cfg.network.get('watchdog_timeout_ms', 200)) * 1e-3
         self._rate_hz = max(10.0, float(self.get_parameter('rate_hz').value))
         self._pub_wheels = bool(self.get_parameter('publish_wheel_zeros').value)
-        self._backend = UdpArmBackend(cfg) if self._backend_name == 'udp' else MockArmBackend(cfg, str(self.get_parameter('initial_preset').value))
+        bb_host = str(self.get_parameter('bb_host').value).strip() or None
+        self._backend = UdpArmBackend(cfg, host=bb_host) if self._backend_name == 'udp' else MockArmBackend(cfg, str(self.get_parameter('initial_preset').value))
         self._last_cmd_q = dict(self._backend.pos)
         self._last_cmd_v, self._last_cmd_tff = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
         self._last_cmd_mode, self._last_cmd_s, self._tick = 'hold', -1e9, 0  # latest /arm/joint_cmd tracking
