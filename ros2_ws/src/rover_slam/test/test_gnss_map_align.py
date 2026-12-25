@@ -128,3 +128,43 @@ def test_one_bad_gps_fix_does_not_turn_the_heading():
             al.update(*_enu_to_wgs84(s, spike if bad else 0.0, 51.46, -112.70), 0, (s, 0.0), 0.3)
             worst = max(worst, abs(math.degrees(al.yaw)))
         assert al.heading_locked and worst < 2.0, (spike, worst)
+
+
+def _drive_east(al, dist_m, std, offset):
+    """Straight drive east, true heading 0. offset(s) is the sideways GPS error; returns heading error per step (deg)."""
+    errors = []
+    for i in range(int(dist_m / 0.15)):
+        s = 0.15 * i
+        al.update(*_enu_to_wgs84(s, offset(s), 51.46, -112.70), 0, (s, 0.0), std)
+        errors.append(abs(math.degrees(al.yaw)))
+    return errors
+
+
+def test_gps_multipath_burst_does_not_turn_the_heading():
+    for std, off, length in ((0.3, 4.0, 4.0), (1.0, 8.0, 4.0), (1.0, 15.0, 10.0), (2.5, 15.0, 10.0), (0.3, 5.0, 25.0)):
+        errors = _drive_east(_make_aligner(), 160.0, std, lambda s: off if 60.0 <= s < 60.0 + length else 0.0)
+        assert max(errors) < 5.0, (std, off, length, max(errors))
+
+
+def test_changing_gps_error_does_not_turn_the_heading():
+    for size, rate in ((3.0, 0.7), (5.0, 0.3)):
+        def wander(s):
+            return 12.0 + size * math.sin(rate * (s - 60.0)) if 60.0 <= s < 78.0 else 0.0
+
+        errors = _drive_east(_make_aligner(), 130.0, 0.3, wander)
+        assert max(errors) < 5.0, (size, rate, max(errors))
+
+
+def test_bad_fixes_at_the_start_are_forgotten():
+    errors = _drive_east(_make_aligner(), 60.0, 0.3, lambda s: 5.0 if s < 4.0 else 0.0)
+    assert max(errors[int(30.0 / 0.15):]) < 5.0
+
+
+def test_heading_stays_unlocked_when_the_work_area_is_small_for_the_gps_noise():
+    # circles of 5 m radius with no covariance (2.5 m assumed): too small to tell the heading
+    al = _make_aligner()
+    for i in range(1500):
+        a = 0.03 * i
+        x, y = 5.0 * math.sin(a), 5.0 * (1.0 - math.cos(a))
+        al.update(*_enu_to_wgs84(-y, x, 51.46, -112.70), 0, (x, y), None)
+    assert not al.heading_locked

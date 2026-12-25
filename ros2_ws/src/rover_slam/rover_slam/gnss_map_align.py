@@ -11,6 +11,7 @@ import numpy as np
 WGS84_A = 6378137.0
 WGS84_E2 = 0.0066943799901413165
 UNKNOWN_GPS_STD_M = 2.5  # assumed when a fix carries no covariance
+MIN_NEW_TRACK_POINTS = 15  # points in a row that must disagree with the track before a new one replaces it
 
 
 def _wrap_pi(rad: float) -> float:
@@ -33,7 +34,7 @@ class GnssMapAligner:
     """Maintains a smooth 2D (tx, ty, yaw) map -> odom transform anchored to a WGS-84 ENU datum.
 
     Heading is a least-squares fit between the last heading_window_m of SLAM track and the GPS track.
-    It is used once the track is long enough for the GPS noise (see heading_std_rad), so the rover
+    It is used once the track is long enough for the GPS noise (see _fit_heading), so the rover
     has to drive a few metres before the map frame points the right way.
     """
 
@@ -55,41 +56,66 @@ class GnssMapAligner:
         self.max_heading_std = math.radians(float(max_heading_std_deg))
         # rows of (odom x, odom y, east, north, gps std)
         self._track: deque = deque(maxlen=max(3, int(round(float(heading_window_m) / self.track_spacing))))
-        self._misfits: list = []  # latest points in a row that do not fit the track
+        self._misfits: deque = deque(maxlen=self._track.maxlen)  # latest points in a row that do not fit the track
 
-    def _update_heading(self, ox: float, oy: float, east: float, north: float, std_m: float):
-        """Add a track point every track_spacing_m and refit yaw once the track supports it."""
-        last = self._misfits[-1] if self._misfits else self._track[-1] if self._track else None
-        if last is not None and math.hypot(ox - last[0], oy - last[1]) < self.track_spacing:
-            return
-        self._track.append((ox, oy, east, north, std_m))
-        a = np.array(self._track)
-        odom, enu = a[:, :2] - a[:, :2].mean(axis=0), a[:, 2:4] - a[:, 2:4].mean(axis=0)
+    def _fit_heading(self, rows):
+        """Fit ENU = R(yaw) * odom + t. Returns (yaw, largest residual, tolerance, predict) or None.
+
+        None means the track is too short for the GPS noise. predict(row) is how far a point is from the fit.
+        """
+        if len(rows) < 2:
+            return None
+        a = np.array(rows)
+        odom_c, enu_c = a[:, :2].mean(axis=0), a[:, 2:4].mean(axis=0)
+        odom, enu = a[:, :2] - odom_c, a[:, 2:4] - enu_c
         spread = math.sqrt(float((odom ** 2).sum(axis=1).mean()))  # RMS distance from the track centre (m)
         if float(np.ptp(odom, axis=0).max()) < self.min_baseline:
-            return
+            return None
         # GPS error drifts slowly, so more points do not average it out: only a longer track helps
         gps_std = math.sqrt(float((a[:, 4] ** 2).mean()))
         if gps_std > self.max_heading_std * math.sqrt(2.0) * spread:
-            return
+            return None
         yaw = math.atan2(
             float((odom[:, 0] * enu[:, 1] - odom[:, 1] * enu[:, 0]).sum()), float((odom * enu).sum())
         )
-        # one or two points that do not fit are GPS multipath: leave them out. Three in a row mean SLAM
-        # re-localised, so start a new track from them
-        c, s = math.cos(yaw), math.sin(yaw)
-        miss = math.hypot(
-            enu[-1, 0] - (c * odom[-1, 0] - s * odom[-1, 1]), enu[-1, 1] - (s * odom[-1, 0] + c * odom[-1, 1])
-        )
-        if miss > 1.0 + 4.0 * gps_std:
-            self._misfits.append(self._track.pop())
-            if len(self._misfits) >= 3:
-                self._track = deque(self._misfits, maxlen=self._track.maxlen)
-                self._misfits = []
+        rot = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+
+        def predict(row) -> float:
+            return float(np.linalg.norm(np.array(row[2:4]) - enu_c - rot @ (np.array(row[:2]) - odom_c)))
+
+        return yaw, float(np.linalg.norm(enu - odom @ rot.T, axis=1).max()), 1.0 + 4.0 * gps_std, predict
+
+    def _update_heading(self, ox: float, oy: float, east: float, north: float, std_m: float):
+        """Take a track point every track_spacing_m and refit yaw once the track supports it."""
+        last = self._misfits[-1] if self._misfits else self._track[-1] if self._track else None
+        if last is not None and math.hypot(ox - last[0], oy - last[1]) < self.track_spacing:
             return
-        self._misfits = []
+        row = (ox, oy, east, north, std_m)
+        fit = self._fit_heading(self._track)
         gain = self.yaw_alpha if self.heading_locked else 1.0
-        self.yaw = _wrap_pi(self.yaw + gain * _wrap_pi(yaw - self.yaw))
+        if fit is None or fit[3](row) <= fit[2]:
+            self._track.append(row)
+            self._misfits.clear()
+        else:
+            # GPS multipath, or SLAM re-localised: keep the good track and collect the points that do not fit
+            # it. They only take over once they make a usable track of their own, so no fit spans the jump
+            self._misfits.append(row)
+            fit = self._fit_heading(self._misfits) if len(self._misfits) >= MIN_NEW_TRACK_POINTS else None
+            if fit is None:
+                return
+            if fit[1] > fit[2]:
+                self._misfits.popleft()
+                return
+            self._track = deque(self._misfits, maxlen=self._track.maxlen)
+            self._misfits.clear()
+            gain = 1.0
+        fit = self._fit_heading(self._track)
+        while fit is not None and fit[1] > fit[2]:  # bad fixes from before the track was long enough to judge them
+            self._track.popleft()
+            fit = self._fit_heading(self._track)
+        if fit is None:
+            return
+        self.yaw = _wrap_pi(self.yaw + gain * _wrap_pi(fit[0] - self.yaw))
         self.heading_locked = True
 
     def update(
@@ -170,6 +196,11 @@ def main(args=None):
             if self.aligner.heading_locked and not self.heading_logged:
                 self.heading_logged = True
                 self.get_logger().info(f'map heading locked from GPS track: odom is {math.degrees(self.aligner.yaw):.1f} deg from east')
+            if updated and not self.aligner.heading_locked:
+                self.get_logger().warn(
+                    'map heading not known yet: drive a longer, straighter track before sending GPS goals',
+                    throttle_duration_sec=30.0,
+                )
             if updated and not self.datum_published and self.aligner.datum is not None:
                 d = NavSatFix()
                 d.header.stamp, d.header.frame_id = msg.header.stamp, self.map_frame
