@@ -1,0 +1,41 @@
+# runtime parameters for rover_slam/gnss_map_align (global map -> odom GNSS anchor)
+# after editing this file, run: colcon build --symlink-install --packages-select rover_slam
+gnss_map_align:
+  ros__parameters:
+    gps_topic: /gps/fix
+    odom_topic: /odom/slam
+    datum_topic: /map/datum
+    map_frame: map
+    odom_frame: odom
+    publish_rate_hz: 5.0
+
+    # when use_fixed_datum is false, the first valid /gps/fix locks the map (0, 0) origin;
+    # set true to anchor map (0, 0) to a fixed WGS-84 site datum (default: Drumheller)
+    use_fixed_datum: false
+    datum_latitude: 51.46
+    datum_longitude: -112.70
+
+    # map -> odom alignment smoothing (low-pass EMA weights) and GPS quality gate:
+    #   T_map_odom * odom_xy = ENU(lat, lon)  (+x = East, +y = North)
+    initial_yaw_deg: 0.0
+    pos_alpha: 0.15
+    yaw_alpha: 0.15
+    # heading = least-squares fit between the last heading_window_m of SLAM track and GPS track.
+    # it takes over from initial_yaw_deg once the track is min_baseline_m long and its expected error is
+    # below max_heading_std_deg: about 3-5 m of driving at 0.3 m GPS sigma, 15 m at 1 m, 35 m at 2.5 m.
+    # Until then the map stays where the first fix put it, with no GPS correction at all, and it moves once
+    # when the heading locks.
+    # Send GPS goals after the "map heading locked" log line. The track has to spread out, not just be long:
+    # circles under about 10 m radius never lock at 2.5 m sigma, and above about 4 m sigma nothing does.
+    min_baseline_m: 3.0
+    track_spacing_m: 1.0
+    heading_window_m: 60.0
+    max_heading_std_deg: 10.0
+    # GPS points further than misfit_base_m + misfit_per_gps_std * (GPS sigma) from the track are set aside, so
+    # multipath does not turn the heading. They replace the track after new_track_min_m of driving in which they
+    # agree with each other (SLAM jumped). Shorter recovers faster, longer rides out longer multipath.
+    misfit_base_m: 1.0
+    misfit_per_gps_std: 4.0
+    new_track_min_m: 15.0
+    default_gps_std_m: 2.5  # GPS sigma assumed when the receiver reports no covariance
+    max_gps_std_m: 5.0
