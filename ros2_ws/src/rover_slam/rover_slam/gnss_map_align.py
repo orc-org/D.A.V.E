@@ -10,8 +10,6 @@ import numpy as np
 
 WGS84_A = 6378137.0
 WGS84_E2 = 0.0066943799901413165
-UNKNOWN_GPS_STD_M = 2.5  # assumed when a fix carries no covariance
-MIN_NEW_TRACK_POINTS = 15  # points in a row that must disagree with the track before a new one replaces it
 
 
 def _wrap_pi(rad: float) -> float:
@@ -44,6 +42,8 @@ class GnssMapAligner:
         initial_yaw_deg: float, pos_alpha: float, yaw_alpha: float,
         min_baseline_m: float, max_gps_std_m: float,
         track_spacing_m: float = 1.0, heading_window_m: float = 60.0, max_heading_std_deg: float = 10.0,
+        default_gps_std_m: float = 2.5, misfit_base_m: float = 1.0, misfit_per_gps_std: float = 4.0,
+        new_track_min_m: float = 15.0,
     ):
         self.datum: Optional[Tuple[float, float]] = (float(datum_latitude), float(datum_longitude)) if use_fixed_datum else None
         self.tx = self.ty = 0.0  # map -> odom translation (m, East/North)
@@ -54,9 +54,14 @@ class GnssMapAligner:
         self.heading_locked = False  # True once yaw comes from driven track instead of initial_yaw_deg
         self.track_spacing = max(0.1, float(track_spacing_m))
         self.max_heading_std = math.radians(float(max_heading_std_deg))
+        self.default_gps_std = max(0.01, float(default_gps_std_m))  # assumed when a fix carries no covariance (m)
+        # a point further than misfit_base + misfit_per_std * GPS std from the fit does not belong to the track
+        self.misfit_base, self.misfit_per_std = max(0.0, float(misfit_base_m)), max(0.0, float(misfit_per_gps_std))
         # rows of (odom x, odom y, east, north, gps std)
         self._track: deque = deque(maxlen=max(3, int(round(float(heading_window_m) / self.track_spacing))))
         self._misfits: deque = deque(maxlen=self._track.maxlen)  # latest points in a row that do not fit the track
+        # misfits needed before they replace the track; capped at the window so SLAM jumps always recover
+        self.new_track_points = min(self._track.maxlen, max(2, int(round(float(new_track_min_m) / self.track_spacing))))
 
     def _fit_heading(self, rows):
         """Fit ENU = R(yaw) * odom + t. Returns (yaw, largest residual, tolerance, predict) or None.
@@ -83,7 +88,8 @@ class GnssMapAligner:
         def predict(row) -> float:
             return float(np.linalg.norm(np.array(row[2:4]) - enu_c - rot @ (np.array(row[:2]) - odom_c)))
 
-        return yaw, float(np.linalg.norm(enu - odom @ rot.T, axis=1).max()), 1.0 + 4.0 * gps_std, predict
+        tolerance = self.misfit_base + self.misfit_per_std * gps_std
+        return yaw, float(np.linalg.norm(enu - odom @ rot.T, axis=1).max()), tolerance, predict
 
     def _update_heading(self, ox: float, oy: float, east: float, north: float, std_m: float):
         """Take a track point every track_spacing_m and refit yaw once the track supports it."""
@@ -100,7 +106,7 @@ class GnssMapAligner:
             # GPS multipath, or SLAM re-localised: keep the good track and collect the points that do not fit
             # it. They only take over once they make a usable track of their own, so no fit spans the jump
             self._misfits.append(row)
-            fit = self._fit_heading(self._misfits) if len(self._misfits) >= MIN_NEW_TRACK_POINTS else None
+            fit = self._fit_heading(self._misfits) if len(self._misfits) >= self.new_track_points else None
             if fit is None:
                 return
             if fit[1] > fit[2]:
@@ -138,7 +144,7 @@ class GnssMapAligner:
         # where the current transform puts the rover, before the heading changes
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         map_x, map_y = self.tx + c * ox - s * oy, self.ty + s * ox + c * oy
-        self._update_heading(ox, oy, east, north, UNKNOWN_GPS_STD_M if gps_std_m is None else float(gps_std_m))
+        self._update_heading(ox, oy, east, north, self.default_gps_std if gps_std_m is None else float(gps_std_m))
 
         # pull the rover's map position towards the fix, then solve the translation for the new heading.
         # Doing it in this order turns the map about the rover, so a heading change cannot move the rover

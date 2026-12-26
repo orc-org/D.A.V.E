@@ -29,4 +29,11 @@ gnss_map_align:
     track_spacing_m: 1.0
     heading_window_m: 60.0
     max_heading_std_deg: 10.0
+    # GPS points further than misfit_base_m + misfit_per_gps_std * (GPS sigma) from the track are set aside, so
+    # multipath does not turn the heading. They replace the track after new_track_min_m of driving in which they
+    # agree with each other (SLAM jumped). Shorter recovers faster, longer rides out longer multipath.
+    misfit_base_m: 1.0
+    misfit_per_gps_std: 4.0
+    new_track_min_m: 15.0
+    default_gps_std_m: 2.5  # GPS sigma assumed when the receiver reports no covariance
     max_gps_std_m: 5.0

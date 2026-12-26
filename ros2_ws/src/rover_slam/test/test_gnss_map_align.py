@@ -168,3 +168,30 @@ def test_heading_stays_unlocked_when_the_work_area_is_small_for_the_gps_noise():
         x, y = 5.0 * math.sin(a), 5.0 * (1.0 - math.cos(a))
         al.update(*_enu_to_wgs84(-y, x, 51.46, -112.70), 0, (x, y), None)
     assert not al.heading_locked
+
+
+def test_new_track_length_is_tunable():
+    def relocalised_error(**overrides):
+        al = _make_aligner(**overrides)
+        _drive_east(al, 30.0, 0.3, lambda s: 0.0)
+        for i in range(int(10.0 / 0.15)):  # SLAM frame jumps 100 m and turns 90 deg, rover keeps driving east
+            s = 40.0 + 0.15 * i
+            al.update(*_enu_to_wgs84(s, 0.0, 51.46, -112.70), 0, (100.0, 100.0 - s), 0.3)
+        return abs(math.degrees(al.yaw) - 90.0)
+
+    assert relocalised_error(new_track_min_m=6.0) < 2.0
+    assert relocalised_error(new_track_min_m=15.0) > 80.0
+    # longer than the whole window still recovers
+    assert relocalised_error(new_track_min_m=500.0, heading_window_m=6.0) < 2.0
+
+
+def test_misfit_limit_and_default_gps_error_are_tunable():
+    def worst(**overrides):
+        return max(_drive_east(_make_aligner(**overrides), 80.0, 0.3, lambda s: 5.0 if 40.0 <= s < 44.0 else 0.0))
+
+    assert worst() < 1.0 < worst(misfit_base_m=20.0) and worst(misfit_per_gps_std=60.0) > 1.0
+    for std, locks in ((0.3, True), (4.0, False)):
+        al = _make_aligner(default_gps_std_m=std)
+        _drive_east(al, 10.0, None, lambda s: 0.0)
+        assert al.heading_locked == locks, std
+
