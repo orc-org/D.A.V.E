@@ -11,6 +11,12 @@ global_traversability_node:
     size_x_m: 150.0
     size_y_m: 150.0
     rolling: false
+    # map -> odom jumps when gnss_map_align locks its heading, which leaves everything drawn so far in the wrong
+    # place. Past either limit the map starts over from the current scan. 0 = that check off.
+    # Keep the turn above max_heading_std_deg in gnss_map_align.yaml, or refining the heading restarts it too
+    local_frame: odom
+    realign_yaw_deg: 15.0  # turn of the map frame
+    realign_shift_m: 0.0   # shift of the map frame at the rover; off, GPS wander alone passes 2-8 m now and then
     min_points_per_cell: 1
     max_hits_per_cell: 20.0
     free_slope_deg: 5.0
