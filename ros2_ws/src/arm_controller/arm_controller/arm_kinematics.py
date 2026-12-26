@@ -160,20 +160,29 @@ class ArmKinematics:
             torques[j.name] = max(-j.max_torque_nm, min(j.max_torque_nm, -tau_g))
         return torques
 
-    def check_keepout(self, q_map: Dict[str, float], samples_per_link: int = 5) -> Optional[str]:
+    def check_keepout(self, q_map: Dict[str, float]) -> Optional[str]:
         """Return collided keep-out box name if any arm segment or tool enters a keep-out box."""
+        return next(iter(self.keepout_depths(q_map)), None)
+
+    def keepout_depths(self, q_map: Dict[str, float], spacing_m: float = 0.01) -> Dict[str, float]:
+        """Return how deep (m, to the nearest face) the arm is inside each keep-out box it touches."""
+        depths: Dict[str, float] = {}
         if not self.cfg.keepout_boxes:
-            return None
+            return depths
         tfs = self.forward_kinematics(q_map)
         pairs = [(tfs[j.parent][:3, 3], tfs[j.name][:3, 3]) for j in self.cfg.joints]
         pairs.append((tfs[self.cfg.tool_tip_parent][:3, 3], tfs['tool_tip'][:3, 3]))
+        links, start = [], 0.2  # the first link starts 20% out, so the mount on the chassis edge is not a collision
         for p0, p1 in pairs:
-            if float(np.linalg.norm(p1 - p0)) <= 1e-4:
+            length = float(np.linalg.norm(p1 - p0))
+            if length <= 1e-4:
                 continue
-            # start at t=0.2 so the front chassis mount bracket does not self-collide with chassis
-            for t in np.linspace(0.2, 1.0, max(2, int(samples_per_link))):
-                pt = (1.0 - t) * p0 + t * p1
-                for box in self.cfg.keepout_boxes:
-                    if box.contains(pt):
-                        return box.name
-        return None
+            t = np.linspace(start, 1.0, max(2, math.ceil(length / spacing_m) + 1))[:, None]
+            links.append((1.0 - t) * p0 + t * p1)
+            start = 0.0
+        pts = np.vstack(links)
+        for box in self.cfg.keepout_boxes:
+            depth = float(np.minimum(pts - box.min_xyz, np.asarray(box.max_xyz) - pts).min(axis=1).max())
+            if depth >= 0.0:
+                depths[box.name] = depth
+        return depths
