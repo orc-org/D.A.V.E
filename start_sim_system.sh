@@ -6,6 +6,7 @@ WORLDS_DIR="$SCRIPT_DIR/ros2_ws/src/rover_description/worlds"
 BACKENDS_DIR="$SCRIPT_DIR/scripts/slam/backends"
 
 SLAM="none"
+ENABLE_NAV2="false"
 LAUNCH_ARGS=()
 
 ask_yn() {
@@ -53,6 +54,7 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     req=""
     if [ "$SLAM" != "none" ]; then
         req="$(source "$BACKENDS_DIR/$SLAM.sh"; slam_requires)"
+        ENABLE_NAV2="$(ask_yn "enable Nav2 autonomous navigation?" "false")"
     fi
     [[ " $req " == *" lidar "* ]] && en_lidar="true" || en_lidar="$(ask_yn "enable 3D LiDAR?" "true")"
     [[ " $req " == *" imu "* ]]   && en_imu="true"   || en_imu="$(ask_yn "enable LiDAR IMU?" "true")"
@@ -65,6 +67,7 @@ else
             --slam)
                 [ "$#" -ge 2 ] || { echo "error: --slam requires a value" >&2; exit 2; }
                 SLAM="$2"; shift 2 ;;
+            --nav2) ENABLE_NAV2="true"; shift ;;
             *) LAUNCH_ARGS+=("$1"); shift ;;
         esac
     done
@@ -110,6 +113,7 @@ pkill -f "rosapi" 2>/dev/null
 pkill -f "slam_odom_bridge" 2>/dev/null
 pkill -f "traversability_node" 2>/dev/null
 pkill -f "safety_stop" 2>/dev/null
+pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_navigator|lifecycle_manager_navigation" 2>/dev/null
 for bf in "$BACKENDS_DIR"/*.sh; do [ -f "$bf" ] && (source "$bf"; slam_stop); done
 sleep 1
 
@@ -188,6 +192,15 @@ if [ "$SLAM" != "none" ]; then
             -p use_sim_time:=true > /tmp/slam_safety_stop.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("safety_stop:$!:/tmp/slam_safety_stop.log")
+        if [ "$ENABLE_NAV2" = "true" ]; then
+            if ros2 pkg prefix nav2_bt_navigator >/dev/null 2>&1; then
+                ros2 launch rover_slam nav2.launch.py use_sim_time:=true > /tmp/slam_nav2.log 2>&1 &
+                SLAM_PIDS+=("$!")
+                SLAM_CHECKS+=("nav2:$!:/tmp/slam_nav2.log")
+            else
+                echo "warning: Nav2 packages not installed (sudo apt install ros-humble-navigation2 ros-humble-nav2-bringup); skipping --nav2"
+            fi
+        fi
     fi
 fi
 
@@ -217,6 +230,7 @@ cleanup() {
     pkill -f "slam_odom_bridge" 2>/dev/null
     pkill -f "traversability_node" 2>/dev/null
 pkill -f "safety_stop" 2>/dev/null
+pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_navigator|lifecycle_manager_navigation" 2>/dev/null
     pkill -f "ign gazebo" 2>/dev/null
     pkill -f "gz sim" 2>/dev/null
     pkill -f "ruby.*gz" 2>/dev/null
