@@ -1,3 +1,5 @@
+from glob import glob
+import os
 from setuptools import find_packages, setup
 
 package_name = 'arm_controller'
@@ -10,6 +12,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -20,6 +23,8 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
+            'arm_coordinator = arm_controller.arm_coordinator_node:main',
+            'arm_hw_bridge = arm_controller.arm_hw_bridge_node:main',
             'motion_coordinator = arm_controller.motion_coordinator_node:main',
             'arm_stepper_driver = arm_controller.arm_stepper_driver_node:main',
             'arm_stepper_arduino_driver = arm_controller.arm_stepper_arduino_driver_node:main',
