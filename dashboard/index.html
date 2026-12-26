@@ -185,6 +185,68 @@
                 <button id="btn-toggle-view"></button>
             </div>
 
+            <!-- AUTONOMY & NAV2 DEBUG SECTION (local debugging panel) -->
+            <section class="viewport-section glass-panel" id="nav2-debug-section" style="margin-bottom: 20px;">
+                <div class="panel-header">
+                    <h2>AUTONOMY &amp; NAV2 DEBUG</h2>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-family: monospace; font-size: 0.72rem;">
+                        <span style="color: var(--text-muted);">SLAM:</span>
+                        <span id="nav2-slam-badge" style="padding: 2px 8px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-weight: bold;">OFFLINE</span>
+                        <span style="color: var(--text-muted);">SAFETY:</span>
+                        <span id="nav2-safety-badge" style="padding: 2px 8px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-weight: bold;">OFFLINE</span>
+                        <span style="color: var(--text-muted);">NAV2:</span>
+                        <span id="nav2-goal-badge" style="padding: 2px 8px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-weight: bold;">IDLE</span>
+                        <span style="color: var(--text-muted);">TILT:</span>
+                        <span id="nav2-tilt-badge" style="padding: 2px 8px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-weight: bold;">0.0 deg</span>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; width: 100%;">
+                    <!-- Left: live top-down traversability + plan + safety corridors canvas -->
+                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <div style="background: #050811; border-radius: 8px; border: 1px solid var(--border-color); overflow: hidden; position: relative;">
+                            <canvas id="nav2-debug-canvas" width="460" height="300" style="width: 100%; height: 280px; display: block;"></canvas>
+                        </div>
+                        <div style="display: flex; justify-content: space-between; font-family: monospace; font-size: 0.72rem; color: var(--text-muted); flex-wrap: wrap; gap: 6px;">
+                            <span id="nav2-goal-detail">dist -- | recoveries 0 | elapsed 0s</span>
+                            <span id="nav2-tilt-detail">roll 0.0° | pitch 0.0° | z 0.00 m</span>
+                        </div>
+                        <div style="height: 6px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden;">
+                            <div id="nav2-tilt-bar" style="height: 100%; width: 0%; background: #22c55e; transition: width 0.15s;"></div>
+                        </div>
+                    </div>
+
+                    <!-- Right: velocity gate comparison + live Nav2/safety log console -->
+                    <div style="display: flex; flex-direction: column; gap: 10px; min-width: 0;">
+                        <div class="glass-panel" style="padding: 10px; font-family: monospace; font-size: 0.75rem; display: flex; flex-direction: column; gap: 6px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <span style="color: var(--accent-blue); font-weight: bold;">VELOCITY GATE</span>
+                                <span id="nav2-gate-badge" style="padding: 1px 6px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-size: 0.68rem;">IDLE (NO /cmd_vel_nav)</span>
+                            </div>
+                            <div>
+                                <div style="display: flex; justify-content: space-between;"><span>/cmd_vel_nav (Nav2)</span><span id="nav2-cmd-in-txt">lin 0.00 m/s | ang 0.00 rad/s</span></div>
+                                <div style="position: relative; height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; margin-top: 3px;"><div id="nav2-bar-in" style="position: absolute; top: 0; left: 50%; height: 100%; width: 0%; background: #38bdf8; border-radius: 4px;"></div></div>
+                            </div>
+                            <div>
+                                <div style="display: flex; justify-content: space-between;"><span>/cmd_vel (Wheels)</span><span id="nav2-cmd-out-txt">lin 0.00 m/s | ang 0.00 rad/s</span></div>
+                                <div style="position: relative; height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; margin-top: 3px;"><div id="nav2-bar-out" style="position: absolute; top: 0; left: 50%; height: 100%; width: 0%; background: #22c55e; border-radius: 4px;"></div></div>
+                            </div>
+                        </div>
+
+                        <div class="glass-panel" style="padding: 10px; flex-grow: 1; display: flex; flex-direction: column; gap: 6px; min-height: 170px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; font-family: monospace; font-size: 0.72rem;">
+                                <span style="color: var(--accent-blue); font-weight: bold;">NAV2 &amp; SAFETY LOGS (/rosout)</span>
+                                <div style="display: flex; gap: 8px; align-items: center;">
+                                    <label style="cursor: pointer; color: var(--text-muted);"><input type="checkbox" id="nav2-log-warn-only"> WARN/ERR only</label>
+                                    <button id="btn-nav2-clear-log" class="neon-btn-blue" style="padding: 2px 8px; font-size: 0.68rem;">CLEAR</button>
+                                </div>
+                            </div>
+                            <div id="nav2-log-console" style="background: #050811; border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; height: 155px; overflow-y: auto; font-family: monospace; font-size: 0.7rem; line-height: 1.35;"></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- LOCATION & GPS NAVIGATION SECTION -->
             <section class="viewport-section glass-panel" id="gps-navigation-section" style="margin-bottom: 20px;">
                 <div class="panel-header">
@@ -965,5 +1027,6 @@
         </main>
     </div>
     <script src="app.js?v=33"></script>
+    <script src="nav2_debug.js?v=1"></script>
 </body>
 </html>
