@@ -85,6 +85,18 @@ def test_gravity_torques_horizontal_and_vertical():
     assert abs(tau_u['shoulder_pitch']) < 1e-4 and abs(tau_u['elbow_pitch']) < 1e-4
 
 
+def test_keepout_does_not_miss_a_link_that_clips_a_box():
+    kin = ArmKinematics(load_arm_config())
+    clipped = [
+        q for sh in range(-115, 26, 2) for el in range(-15, 146, 2)
+        if kin.keepout_depths(q := {'shoulder_pitch': math.radians(sh), 'elbow_pitch': math.radians(el)}, spacing_m=0.001)
+    ]
+    missed = [q for q in clipped if kin.check_keepout(q) is None]
+    assert len(clipped) > 20
+    # 1 cm between the points can only skip a corner shallower than 5 mm
+    assert all(max(kin.keepout_depths(q, spacing_m=0.001).values()) < 0.005 for q in missed)
+
+
 def test_keepout_clears_presets_and_detects_collisions():
     cfg = load_arm_config()
     kin = ArmKinematics(cfg)

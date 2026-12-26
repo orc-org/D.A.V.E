@@ -18,9 +18,6 @@ class KeepoutBox:
     min_xyz: Tuple[float, float, float]
     max_xyz: Tuple[float, float, float]
 
-    def contains(self, pt) -> bool:
-        return all(self.min_xyz[i] <= pt[i] <= self.max_xyz[i] for i in range(3))
-
 
 @dataclass(frozen=True)
 class JointConfig:
