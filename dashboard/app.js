@@ -790,7 +790,7 @@ function startControlLoopTimer() {
         let gpGripperActive = false;
         const gp = getActiveGamepad();
         
-        if (gp) {
+        if (gp && !window.armGamepadActive) {
             if (!gamepadConnected) {
                 gamepadConnected = true;
                 showGamepadStatus(true, gp.id);
