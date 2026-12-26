@@ -50,10 +50,28 @@ def _write_pwm_us(pwm_chip: int, pulse_us: int) -> None:
             pass
 
 
-def load_daemon_config(path: Path) -> Tuple[Dict[str, Any], float, List[MotorSpec], Dict[str, float]]:
-    """Parse network, thermal ceiling, joint motor specs, and stowed preset from arm_config.yaml."""
+def parse_command(raw: bytes) -> Optional[Dict[str, Any]]:
+    """Decode a Jetson packet; None if anything in it is not a real, finite number (NaN, null, text)."""
+    try:
+        data = json.loads(raw.decode('utf-8'))
+        if data['mode'] not in VALID_MODES:
+            return None
+        joints = {str(n): {k: float(j[k]) for k in j.keys() & {'p', 'v', 't_ff'}} for n, j in data['joints'].items()}
+        if not all(math.isfinite(v) for j in joints.values() for v in j.values()):
+            return None
+        return {'seq': int(data['seq']), 'mode': data['mode'], 'joints': joints}
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        return None
+
+
+def load_daemon_config(path: Path) -> Tuple[Dict[str, Any], Dict[str, Any], List[MotorSpec], Dict[str, float]]:
+    """Parse network, safety limits, joint motor specs, and stowed preset from arm_config.yaml."""
     raw = yaml.safe_load(path.read_text(encoding='utf-8'))
-    net, max_temp_c = dict(raw.get('network') or {}), float((raw.get('safety') or {}).get('max_temp_c', 75.0))
+    net, raw_safety = dict(raw.get('network') or {}), raw.get('safety') or {}
+    safety = {'max_temp_c': float(raw_safety.get('max_temp_c', 75.0)),
+              'motor_timeout_s': float(raw_safety.get('motor_timeout_ms', 100)) * 1e-3,
+              'mit_limits': MitLimits(**{k: float(v) for k, v in (raw.get('mit_limits') or {}).items()}),
+              'hold_max_lead': math.radians(max(0.0, float(raw_safety.get('hold_max_lead_deg', 10.0))))}
     stowed_raw, specs, stowed = (raw.get('presets') or {}).get('stowed') or {}, [], {}
     for e in raw['joints']:
         name, drv = str(e['name']), (e.get('driver') or {})
@@ -72,7 +90,7 @@ def load_daemon_config(path: Path) -> Tuple[Dict[str, Any], float, List[MotorSpe
             sign=int(drv.get('sign', 1)), zero_offset_rad=float(drv.get('zero_offset_rad', 0.0)),
             pwm_chip=int(drv.get('pwm_chip', 0)), min_us=int(drv.get('min_us', 600)), max_us=int(drv.get('max_us', 2400)),
         ))
-    return net, max_temp_c, specs, stowed
+    return net, safety, specs, stowed
 
 
 class ArmHardwareDaemon:
@@ -81,12 +99,15 @@ class ArmHardwareDaemon:
     def __init__(
         self, config_path: Path, mock_can: bool = False, bind_host: str = '0.0.0.0',
         cmd_port: Optional[int] = None, state_port: Optional[int] = None,
-        can_iface: str = 'can0', lim: MitLimits = MitLimits(),
+        can_iface: str = 'can0',
     ):
-        net, self.max_temp_c, self.specs, stowed = load_daemon_config(config_path)
-        self.lim, self.mock_can = lim, bool(mock_can)
+        net, safety, self.specs, stowed = load_daemon_config(config_path)
+        self.max_temp_c, self.hold_max_lead = safety['max_temp_c'], safety['hold_max_lead']
+        self.lim, self.mock_can = safety['mit_limits'], bool(mock_can)
         self.rate_hz = max(20.0, float(net.get('control_rate_hz', 200)))
         self.watchdog_s = float(net.get('watchdog_timeout_ms', 200)) * 1e-3  # active-hold timeout (s)
+        # counted in unanswered ticks, not seconds, so a stalled BeagleBone doesn't look like a dead motor
+        self.max_missed = max(1, math.ceil(safety['motor_timeout_s'] * self.rate_hz))
         self.state_port = int(state_port if state_port is not None else net.get('state_port', 5501))
         self._by_id = {s.can_id: s for s in self.specs if s.driver_type == 'cubemars_mit'}
 
@@ -104,20 +125,29 @@ class ArmHardwareDaemon:
         self._sock.setblocking(False)
         self.bound_cmd_port: int = self._sock.getsockname()[1]  # actual port (useful when cmd_port=0)
 
-        self.measured = {s.name: {'p': stowed.get(s.name, 0.0), 'v': 0.0, 'c': 0.0, 'temp': 25.0, 'err': 0} for s in self.specs}
-        self.cmd_pos = {s.name: stowed.get(s.name, 0.0) for s in self.specs}  # setpoint that goes to the motors on each tick
+        # p is None until the motor itself has reported it; the gripper servo has no feedback, so it starts at stowed
+        self.measured = {s.name: {'p': None if s.driver_type == 'cubemars_mit' else stowed[s.name], 'v': 0.0, 'c': 0.0,
+                                  'temp': 0.0, 'err': 0, 'online': s.driver_type != 'cubemars_mit'} for s in self.specs}
+        self.cmd_pos: Dict[str, Optional[float]] = {s.name: self.measured[s.name]['p'] for s in self.specs}  # setpoint sent on each tick
+        self._t_ff = {s.name: 0.0 for s in self.specs}  # newest gravity torque, kept through a hold
+        self._missed = {s.name: self.max_missed for s in self._by_id.values()}  # ticks since the last reply
         self._rx_joints: Dict[str, Dict[str, float]] = {}  # latest raw targets from Jetson UDP packet
         self._rx_mode, self._rx_seq, self._last_rx_s = 'hold', 0, -1e9  # monotonic time of newest valid UDP packet
         self._jetson_ip: Optional[str] = None  # auto-learned from incoming Jetson command packets
         self.mode, self.watchdog_ok, self.fault_latched = 'hold', False, False  # fault latches on over-temp/CAN err
+        self._last_note = ''
+        self._faulted: set = set()  # joints whose driver reported an error
 
     def start(self) -> None:
-        """Enable all CubeMars motors in MIT mode and seed cmd_pos from initial encoder feedback."""
+        """Ask all motors to enter MIT mode; step() keeps asking the ones that have not answered yet."""
         for s in self._by_id.values():
-            self.bus.send(s.can_id, ENTER_MOTOR_MODE)
-        self._drain_can_replies()
-        for s in self.specs:
-            self.cmd_pos[s.name] = self.measured[s.name]['p']
+            self._send(s.can_id, ENTER_MOTOR_MODE)
+
+    def _send(self, can_id: int, data: bytes) -> None:
+        try:
+            self.bus.send(can_id, data)
+        except OSError:
+            pass  # cable off or bus down: the motor goes offline by itself when its replies stop
 
     def _drain_udp_commands(self, now_s: float) -> None:
         while True:
@@ -125,17 +155,19 @@ class ArmHardwareDaemon:
                 raw, addr = self._sock.recvfrom(4096)
             except BlockingIOError:
                 break
-            try:
-                data = json.loads(raw.decode('utf-8'))
-                if not isinstance(data, dict) or data.get('mode') not in VALID_MODES or not isinstance(data.get('joints'), dict):
-                    continue
-                self._rx_seq, self._rx_mode, self._rx_joints, self._last_rx_s, self._jetson_ip = int(data['seq']), str(data['mode']), data['joints'], now_s, addr[0]
-            except Exception:
+            data = parse_command(raw)
+            # a late packet is dropped, unless the sender went quiet first (the Jetson restarted and counts from 1)
+            if data is None or (data['seq'] <= self._rx_seq and (now_s - self._last_rx_s) <= self.watchdog_s):
                 continue
+            self._rx_seq, self._rx_mode, self._rx_joints, self._last_rx_s, self._jetson_ip = data['seq'], data['mode'], data['joints'], now_s, addr[0]
+            self._t_ff.update({n: j['t_ff'] for n, j in data['joints'].items() if 't_ff' in j})
 
     def _drain_can_replies(self) -> None:
         while True:
-            item = self.bus.recv()
+            try:
+                item = self.bus.recv()
+            except OSError:
+                break
             if item is None:
                 break
             try:
@@ -146,30 +178,63 @@ class ArmHardwareDaemon:
             if spec is None:
                 continue
             pj, vj, tj = motor_to_joint(pm, vm, tm, spec.sign, spec.zero_offset_rad) # j is for joint-frame
-            self.measured[spec.name] = {'p': round(pj, 5), 'v': round(vj, 4), 'c': round(tj, 3), 'temp': round(temp_c, 1), 'err': int(err)}
+            was_online = self.measured[spec.name]['online']
+            self.measured[spec.name] = {'p': round(pj, 5), 'v': round(vj, 4), 'c': round(tj, 3), 'temp': round(temp_c, 1), 'err': int(err), 'online': True}
+            if not was_online:
+                # first answer, or back after a gap in which the joint may have dropped: start from where it is now
+                self.cmd_pos[spec.name] = self.measured[spec.name]['p']
+            self._missed[spec.name] = 0
             if temp_c >= self.max_temp_c or err != 0:
                 self.fault_latched = True
+                if self.measured[spec.name]['err'] != 0:  # one that is only too hot still runs and holds its load
+                    self._faulted.add(spec.name)
 
     def step(self, now_s: float, dt: float) -> None:
         """Execute one deterministic control tick: UDP RX -> safety/slew -> CAN TX/RX -> UDP TX."""
-        dt = max(1e-4, float(dt))
+        dt = max(1e-4, min(10.0 / self.rate_hz, float(dt)))  # after a stall catch up slowly, not in one jump
+        self._drain_can_replies()
         self._drain_udp_commands(now_s)
+        offline = [s.name for s in self._by_id.values() if self._missed[s.name] >= self.max_missed]
+        for name in offline:
+            # nobody knows where it is now, and it may be dropping: no position, so the Jetson can't plan from an old one
+            self.measured[name].update(online=False, p=None, v=0.0, c=0.0)
+        if self.fault_latched and self._rx_mode == 'estop' and not offline and all(m['err'] == 0 and m['temp'] < self.max_temp_c for m in self.measured.values()):
+            self.fault_latched = False  # E-stop acknowledges a fault once the motors are fine again
+            for s in self.specs:
+                if s.name in self._faulted:  # its driver may have switched itself off, so start it like after power-up
+                    self._send(s.can_id, ENTER_MOTOR_MODE)
+                    self.cmd_pos[s.name] = self.measured[s.name]['p']
+            self._faulted.clear()
         self.watchdog_ok = (now_s - self._last_rx_s) <= self.watchdog_s
-        self.mode = 'hold' if (self.fault_latched or not self.watchdog_ok or self._rx_mode == 'hold') else ('estop' if self._rx_mode == 'estop' else 'track')
+        note = 'motor fault' if self.fault_latched else (f'no answer from {", ".join(offline)}' if offline else ('' if self.watchdog_ok else 'no Jetson'))
+        was_tracking, self.mode = self.mode == 'track', 'hold' if note else self._rx_mode
+        if note != self._last_note:
+            print(f'arm_hw_daemon: {"holding, " + note if note else "ok"}', flush=True)
+            self._last_note = note
         for s in self.specs:
+            if s.name in self._missed:
+                self._missed[s.name] += 1
+            if s.name in offline:
+                self._send(s.can_id, ENTER_MOTOR_MODE)  # no setpoint until it says where it is
+                continue
             rx = self._rx_joints.get(s.name) or {}
-            t_ff = max(-s.max_torque_nm, min(s.max_torque_nm, float(rx.get('t_ff', 0.0))))
+            t_ff = max(-s.max_torque_nm, min(s.max_torque_nm, self._t_ff.get(s.name, 0.0)))
             if self.mode == 'track' and 'p' in rx:
                 # clamp to soft joint limits and per-tick slew rate so bad packets can never snap the arm
-                target = max(s.min_pos, min(s.max_pos, float(rx['p'])))
+                # (a joint that rests past a limit may stay there or come back, but not go further)
+                here = self.cmd_pos[s.name]
+                target = max(min(s.min_pos, here), min(max(s.max_pos, here), rx['p']))
                 self.cmd_pos[s.name] += max(-s.max_vel * dt, min(s.max_vel * dt, target - self.cmd_pos[s.name]))
-                v_des = max(-s.max_vel, min(s.max_vel, float(rx.get('v', 0.0))))
+                v_des = max(-s.max_vel, min(s.max_vel, rx.get('v', 0.0)))
             else:
-                # active position hold against gravity at last measured encoder angle (never go limp)
-                self.cmd_pos[s.name], v_des = self.measured[s.name]['p'], 0.0
+                # pick the hold setpoint once; following the measured angle would give way a bit more on every tick
+                if was_tracking:
+                    here = self.measured[s.name]['p']
+                    self.cmd_pos[s.name] = max(here - self.hold_max_lead, min(here + self.hold_max_lead, self.cmd_pos[s.name]))
+                v_des = 0.0
             if s.driver_type == 'cubemars_mit':
                 pm, vm, tff_m = joint_to_motor(self.cmd_pos[s.name], v_des, t_ff, s.sign, s.zero_offset_rad)
-                self.bus.send(s.can_id, pack_mit_command(pm, vm, s.kp, s.kd, tff_m, self.lim))
+                self._send(s.can_id, pack_mit_command(pm, vm, s.kp, s.kd, tff_m, self.lim))
             elif s.driver_type == 'pwm_servo':
                 self.measured[s.name]['p'] = round(self.cmd_pos[s.name], 5)
                 if not self.mock_can:
@@ -177,7 +242,8 @@ class ArmHardwareDaemon:
                     _write_pwm_us(s.pwm_chip, int(s.min_us + frac * (s.max_us - s.min_us)))
         self._drain_can_replies()
         if self._jetson_ip is not None:
-            pkt = json.dumps({'seq': self._rx_seq, 'mode': self.mode, 'watchdog_ok': self.watchdog_ok, 'joints': self.measured}, separators=(',', ':')).encode('utf-8')
+            joints = {n: {**m, 'cmd': None if m['p'] is None else round(self.cmd_pos[n], 5)} for n, m in self.measured.items()}
+            pkt = json.dumps({'seq': self._rx_seq, 'mode': self.mode, 'watchdog_ok': self.watchdog_ok, 'joints': joints}, separators=(',', ':')).encode('utf-8')
             try:
                 self._sock.sendto(pkt, (self._jetson_ip, self.state_port))
             except OSError:
@@ -185,10 +251,7 @@ class ArmHardwareDaemon:
 
     def close(self) -> None:
         for s in self._by_id.values():
-            try:
-                self.bus.send(s.can_id, EXIT_MOTOR_MODE)
-            except OSError:
-                pass
+            self._send(s.can_id, EXIT_MOTOR_MODE)
         self.bus.close()
         self._sock.close()
 

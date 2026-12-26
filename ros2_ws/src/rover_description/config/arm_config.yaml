@@ -1,11 +1,21 @@
 # single-source configuration for the front-mounted D.A.V.E. robotic arm
 # shared by Jetson ROS 2 nodes (arm_coordinator, arm_hw_bridge) and BeagleBone AI-64 (arm_hw_daemon)
 # ROS right-hand frame (+X forward, +Y left, +Z up): +Y pitch tilts downward, -Y pitch tilts upward
+# scaling of the numbers in the MIT CAN frames; must match the motor model or torque and speed come out wrong
+# (AK45-36 row in the CubeMars AK series driver manual V1.0.17, section 5.3; other models differ)
+mit_limits: {p_max: 12.5, v_max: 6.0, kp_max: 500.0, kd_max: 5.0, t_max: 34.0}
+
 network: {bb_host: 192.168.1.50, cmd_port: 5500, state_port: 5501, watchdog_timeout_ms: 200, control_rate_hz: 200}
 
 safety:
   max_temp_c: 75.0
   max_tilt_hold_deg: 38.0
+  motor_timeout_ms: 100  # a motor that hasn't answered for this long counts as offline and the arm holds
+  # a hold keeps pulling to where the joint was told to be, but never further than this from where it really is
+  # (what limits the push on something it ran into). At 10 deg the shoulder holds about 0.6 kg more than the model
+  # knows about. Heavier than that, it gives way by the difference on every E-stop or link outage.
+  # 0 = hold the measured angle, gives way every time with any extra load
+  hold_max_lead_deg: 10.0
   # keep-out boxes in base_link frame so IK and manual jogs never collide with chassis or L2 LiDAR
   keepout_boxes:
     - {name: chassis, min: [-0.40, -0.35, -0.10], max: [0.32, 0.35, 0.24]}
