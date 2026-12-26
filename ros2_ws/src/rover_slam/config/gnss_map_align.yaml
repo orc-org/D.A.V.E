@@ -23,6 +23,8 @@ gnss_map_align:
     # heading = least-squares fit between the last heading_window_m of SLAM track and GPS track.
     # it takes over from initial_yaw_deg once the track is min_baseline_m long and its expected error is
     # below max_heading_std_deg: about 3-5 m of driving at 0.3 m GPS sigma, 15 m at 1 m, 35 m at 2.5 m.
+    # Until then the map stays where the first fix put it, with no GPS correction at all, and it moves once
+    # when the heading locks.
     # Send GPS goals after the "map heading locked" log line. The track has to spread out, not just be long:
     # circles under about 10 m radius never lock at 2.5 m sigma, and above about 4 m sigma nothing does.
     min_baseline_m: 3.0

@@ -64,7 +64,7 @@ def test_aligner_rejects_no_fix_and_high_std():
 
 
 def _drive(al, start_yaw_deg, dist_m, gps_std=0.02, gps_error=lambda s: (0.0, 0.0), x0=0.0):
-    """Drive a gentle S; odom +X is start_yaw_deg from east. Returns (heading error deg, largest map jump m)."""
+    """Drive a gentle S; odom +X is start_yaw_deg from east. Returns (heading error deg, largest map jump after the heading lock m)."""
     yaw, step = math.radians(start_yaw_deg), 0.15
     east = north = s = jump = 0.0
     while s < dist_m:
@@ -76,7 +76,7 @@ def _drive(al, start_yaw_deg, dist_m, gps_std=0.02, gps_error=lambda s: (0.0, 0.
             c, sn = math.cos(al.yaw), math.sin(al.yaw)
             return al.tx + c * odom[0] - sn * odom[1], al.ty + sn * odom[0] + c * odom[1]
 
-        before = rover_in_map() if al.aligned else None
+        before = rover_in_map() if al.heading_locked else None
         de, dn = gps_error(s)
         al.update(*_enu_to_wgs84(east + de, north + dn, 51.46, -112.70), 0, odom, gps_std)
         if before is not None:
@@ -89,6 +89,20 @@ def test_heading_is_right_within_10_m_whatever_way_the_rover_starts():
         al = _make_aligner()
         error, _ = _drive(al, start, 10.0)
         assert al.heading_locked and error < 1.0, (start, error)
+
+
+def test_map_stays_still_until_the_heading_locks_and_then_moves_once():
+    al, frames, rover = _make_aligner(), [], None
+    for i in range(400):  # facing north, so the unlocked map (heading east) is 90 deg wrong
+        s = 0.15 * i
+        al.update(*_enu_to_wgs84(0.0, s, 51.46, -112.70), 0, (s, 0.0), 1.0)
+        c, sn = math.cos(al.yaw), math.sin(al.yaw)
+        rover = (al.tx + c * s, al.ty + sn * s)
+        frames.append((al.heading_locked, al.tx, al.ty))
+        if al.heading_locked:
+            assert math.dist(rover, (0.0, s)) < 0.05, s  # right place from the first locked fix on
+    before = {f[1:] for f in frames if not f[0]}
+    assert len(before) == 1 and frames[-1][0]
 
 
 def test_heading_waits_for_a_longer_track_when_gps_is_noisy():

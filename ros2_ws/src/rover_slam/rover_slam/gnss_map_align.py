@@ -144,11 +144,15 @@ class GnssMapAligner:
         # where the current transform puts the rover, before the heading changes
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         map_x, map_y = self.tx + c * ox - s * oy, self.ty + s * ox + c * oy
+        was_locked = self.heading_locked
         self._update_heading(ox, oy, east, north, self.default_gps_std if gps_std_m is None else float(gps_std_m))
+
+        if self.aligned and not self.heading_locked:
+            return True  # following GPS with an unknown heading would slide the map under everything drawn in it
 
         # pull the rover's map position towards the fix, then solve the translation for the new heading.
         # Doing it in this order turns the map about the rover, so a heading change cannot move the rover
-        gain = self.pos_alpha if self.aligned else 1.0
+        gain = self.pos_alpha if self.aligned and was_locked else 1.0  # first fix and heading lock: go straight there
         map_x += gain * (east - map_x)
         map_y += gain * (north - map_y)
         c, s = math.cos(self.yaw), math.sin(self.yaw)
