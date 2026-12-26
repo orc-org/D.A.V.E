@@ -1,5 +1,6 @@
 """Unit and localhost-UDP loopback tests for arm_coordinator, arm_hw_bridge, and UDP protocol."""
 
+import dataclasses
 import json
 import math
 import socket
@@ -7,7 +8,7 @@ import time
 import pytest
 import rclpy
 from sensor_msgs.msg import JointState
-from arm_controller.arm_config import load_arm_config
+from arm_controller.arm_config import KeepoutBox, load_arm_config
 from arm_controller.arm_coordinator_node import ArmCoordinatorNode, ArmMotionPlanner
 from arm_controller.arm_hw_bridge_node import ArmHwBridgeNode, MockArmBackend, UdpArmBackend
 from arm_controller.arm_udp_protocol import decode_cmd_packet, decode_state_packet, encode_cmd_packet, encode_state_packet
@@ -182,7 +183,7 @@ def test_short_hiccup_does_not_drop_the_goal(ros):
         c.node.destroy_node()
 
 
-def test_planner_rejects_nan_and_keeps_the_claw_above_ground():
+def test_planner_rejects_nan():
     planner = ArmMotionPlanner(load_arm_config(), initial_preset='ready')
     goal = dict(planner.goal_q)
     assert not planner.set_target_pose(math.nan, 0.3) and not planner.set_target_pose(0.9, math.inf)
@@ -190,18 +191,28 @@ def test_planner_rejects_nan_and_keeps_the_claw_above_ground():
     planner.set_cartesian_jog(math.nan, 0.0, 0.0, 0.0, 0.0)
     planner.step(0.02, 0.0)
     assert planner.goal_q == goal
-    assert not planner.set_target_pose(0.95, -0.4) and planner.keepout_hit == 'ground'
-    for i in range(400):
-        planner.set_cartesian_jog(0.0, -0.25, 0.0, 0.0, i * 0.02)
+
+
+def test_arm_can_reach_below_the_wheels():
+    planner = ArmMotionPlanner(load_arm_config(), initial_preset='ready')  # wheels touch the ground at z = -0.15
+    assert planner.set_target_pose(0.95, -0.4) and planner.ik_reached
+    for i in range(300):
         q, _, _, _ = planner.step(0.02, i * 0.02)
-    assert -0.20 <= planner.kin.tool_position(q)[2] < -0.10
+    assert math.isclose(planner.kin.tool_position(q)[2], -0.4, abs_tol=2e-3)
+
+
+def config_with_low_box():
+    """The real config plus a box in front of the rover that the arm can start in."""
+    cfg = load_arm_config()
+    low = KeepoutBox(name='low', min_xyz=(-1.5, -1.5, -2.0), max_xyz=(2.0, 1.5, -0.2))
+    return dataclasses.replace(cfg, keepout_boxes=(*cfg.keepout_boxes, low))
 
 
 def test_arm_that_starts_inside_a_box_can_still_drive_out():
-    cfg = load_arm_config()
+    cfg = config_with_low_box()
     planner = ArmMotionPlanner(cfg)
     planner.sync_from_hardware({'shoulder_pitch': math.radians(25.0), 'elbow_pitch': math.radians(20.0)})
-    assert planner.kin.check_keepout(planner.cmd_q) == 'ground'
+    assert planner.kin.check_keepout(planner.cmd_q) == 'low'
     assert planner.set_preset('ready')
     for i in range(300):
         q, _, _, _ = planner.step(0.02, i * 0.02)
@@ -209,10 +220,10 @@ def test_arm_that_starts_inside_a_box_can_still_drive_out():
 
 
 def test_arm_inside_a_box_can_be_jogged_out_but_not_deeper():
-    planner = ArmMotionPlanner(load_arm_config())
+    planner = ArmMotionPlanner(config_with_low_box())
     planner.sync_from_hardware({'shoulder_pitch': math.radians(18.0), 'elbow_pitch': math.radians(20.0)})
     z0 = planner.kin.tool_position(planner.cmd_q)[2]
-    assert planner.kin.check_keepout(planner.cmd_q) == 'ground'
+    assert planner.kin.check_keepout(planner.cmd_q) == 'low'
     for i in range(50):  # the claw can still let go in there
         planner.set_cartesian_jog(0.0, 0.0, 0.0, 1.0, i * 0.02)
         q, _, _, _ = planner.step(0.02, i * 0.02)
@@ -226,7 +237,7 @@ def test_arm_inside_a_box_can_be_jogged_out_but_not_deeper():
 
 
 def test_path_through_another_box_is_still_blocked_while_inside_one():
-    planner = ArmMotionPlanner(load_arm_config())
+    planner = ArmMotionPlanner(config_with_low_box())
     lidar = {'shoulder_pitch': math.radians(-145.0), 'elbow_pitch': math.radians(15.0)}
     assert planner.kin.keepout_depths(lidar).keys() == {'lidar'}
     planner.sync_from_hardware({'shoulder_pitch': math.radians(25.0), 'elbow_pitch': math.radians(20.0)})
