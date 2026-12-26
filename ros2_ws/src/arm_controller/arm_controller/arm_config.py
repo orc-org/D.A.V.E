@@ -53,6 +53,7 @@ class ArmConfig:
     presets: Dict[str, Dict[str, float]]  # joint name -> target (rad or m)
     max_temp_c: float = 75.0
     max_tilt_hold_deg: float = 38.0
+    feedback_timeout_s: float = 0.5  # arm_coordinator drops its goal after this long without a tracking arm
 
     def joint_by_name(self, name: str) -> JointConfig:
         for j in self.joints:
@@ -138,6 +139,7 @@ def parse_arm_config(raw: Dict[str, Any]) -> ArmConfig:
         keepout_boxes=tuple(boxes), presets=presets,
         max_temp_c=float(safety.get('max_temp_c', 75.0)),
         max_tilt_hold_deg=float(safety.get('max_tilt_hold_deg', 38.0)),
+        feedback_timeout_s=float(safety.get('feedback_timeout_ms', 500)) * 1e-3,
     )
 
 

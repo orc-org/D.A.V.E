@@ -162,8 +162,13 @@ class ArmKinematics:
 
     def check_keepout(self, q_map: Dict[str, float], samples_per_link: int = 5) -> Optional[str]:
         """Return collided keep-out box name if any arm segment or tool enters a keep-out box."""
+        return next(iter(self.keepout_depths(q_map, samples_per_link)), None)
+
+    def keepout_depths(self, q_map: Dict[str, float], samples_per_link: int = 5) -> Dict[str, float]:
+        """Return how deep (m, to the nearest face) the arm is inside each keep-out box it touches."""
+        depths: Dict[str, float] = {}
         if not self.cfg.keepout_boxes:
-            return None
+            return depths
         tfs = self.forward_kinematics(q_map)
         pairs = [(tfs[j.parent][:3, 3], tfs[j.name][:3, 3]) for j in self.cfg.joints]
         pairs.append((tfs[self.cfg.tool_tip_parent][:3, 3], tfs['tool_tip'][:3, 3]))
@@ -175,5 +180,6 @@ class ArmKinematics:
                 pt = (1.0 - t) * p0 + t * p1
                 for box in self.cfg.keepout_boxes:
                     if box.contains(pt):
-                        return box.name
-        return None
+                        depth = min(min(pt[i] - box.min_xyz[i], box.max_xyz[i] - pt[i]) for i in range(3))
+                        depths[box.name] = max(depths.get(box.name, 0.0), float(depth))
+        return depths

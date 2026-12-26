@@ -4,12 +4,16 @@
 network: {bb_host: 192.168.1.50, cmd_port: 5500, state_port: 5501, watchdog_timeout_ms: 200, control_rate_hz: 200}
 
 safety:
+  # no joint feedback, or an arm that isn't following, for this long: the coordinator drops its goal
+  feedback_timeout_ms: 500
   max_temp_c: 75.0
   max_tilt_hold_deg: 38.0
   # keep-out boxes in base_link frame so IK and manual jogs never collide with chassis or L2 LiDAR
   keepout_boxes:
     - {name: chassis, min: [-0.40, -0.35, -0.10], max: [0.32, 0.35, 0.24]}
     - {name: lidar,   min: [-0.15, -0.15,  0.24], max: [0.15, 0.15, 0.58]}
+    # wheels touch the ground at z = -0.15, this leaves 5 cm for dips; lower it to dig, remove it to turn it off
+    - {name: ground,  min: [-1.50, -1.50, -2.00], max: [2.00, 1.50, -0.20]}
 
 base_mount: {parent: base_link, xyz: [0.35, 0.0, 0.22]}  # mounted at front edge of chassis
 

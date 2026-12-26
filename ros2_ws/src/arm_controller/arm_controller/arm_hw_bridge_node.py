@@ -1,14 +1,16 @@
 """Hardware bridge for the robotic arm: mock_sim actuator model or BeagleBone AI-64 UDP link."""
 
 import json
+import math
 import socket
+import time
 from typing import Dict, Optional, Tuple
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from arm_controller.arm_config import ArmConfig, load_arm_config
-from arm_controller.arm_udp_protocol import decode_state_packet, encode_cmd_packet
+from arm_controller.arm_udp_protocol import VALID_MODES, decode_state_packet, encode_cmd_packet
 
 WHEELS = ('front_left_wheel_joint', 'front_right_wheel_joint', 'rear_left_wheel_joint', 'rear_right_wheel_joint')
 
@@ -21,7 +23,8 @@ class MockArmBackend:
         init_q = cfg.presets.get(initial_preset, {})
         self.pos = {j.name: float(init_q.get(j.name, 0.0)) for j in cfg.joints}
         self.vel, self.effort = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
-        self.mode, self.watchdog_ok = 'hold', True
+        self.setpoint = dict(self.pos)
+        self.mode, self.watchdog_ok, self.link_ok = 'hold', True, True
 
     def step(self, q_des: Dict[str, float], v_des: Dict[str, float], t_ff: Dict[str, float], mode: str, dt: float, cmd_fresh: bool, ts_ms: int = 0) -> Dict[str, Dict[str, float]]:
         # active-hold on stale command or non-track mode: freeze target at current measured position
@@ -31,6 +34,7 @@ class MockArmBackend:
             target = max(j.min_pos, min(j.max_pos, float(q_des.get(j.name, self.pos[j.name]) if (cmd_fresh and mode == 'track') else self.pos[j.name])))
             new_pos = self.pos[j.name] + alpha * (target - self.pos[j.name])
             self.vel[j.name], self.pos[j.name], self.effort[j.name] = (new_pos - self.pos[j.name]) / max(1e-4, dt), new_pos, float(t_ff.get(j.name, 0.0))
+            self.setpoint[j.name] = target
             telem[j.name] = {'p': round(new_pos, 5), 'v': round(self.vel[j.name], 4), 'c': round(abs(self.effort[j.name]) * 0.25, 3), 'temp': 32.0, 'err': 0}
         return telem
 
@@ -49,15 +53,23 @@ class UdpArmBackend:
         self._sock.bind(('0.0.0.0', int(state_port if state_port is not None else net.get('state_port', 5501)))) # silksong reference
         self._sock.setblocking(False)
         self.bound_port: int = self._sock.getsockname()[1]  # actual local port (useful when state_port=0)
-        self._seq, self.rx_count, self.mode, self.watchdog_ok = 0, 0, 'hold', False
-        self.pos = {j.name: float(cfg.presets.get('stowed', {}).get(j.name, 0.0)) for j in cfg.joints}
+        self._seq, self.rx_count, self.mode, self.watchdog_ok = 0, 0, 'no_link', False
+        self._link_timeout_s, self._last_rx_s = float(net.get('watchdog_timeout_ms', 200)) * 1e-3, -math.inf
+        self.pos = {j.name: math.nan for j in cfg.joints}  # NaN = the BeagleBone doesn't know, don't guess a pose
+        self.setpoint = dict(self.pos)  # what the BeagleBone is holding each joint at
         self.vel, self.effort = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
         self._last_telem: Dict[str, Dict[str, float]] = {}
+
+    @property
+    def link_ok(self) -> bool:
+        """True while telemetry is recent and every joint has a real reading."""
+        return (time.monotonic() - self._last_rx_s) <= self._link_timeout_s and all(map(math.isfinite, self.pos.values()))
 
     def step(self, q_des: Dict[str, float], v_des: Dict[str, float], t_ff: Dict[str, float], mode: str, dt: float, cmd_fresh: bool, ts_ms: int = 0) -> Dict[str, Dict[str, float]]:
         self._seq += 1
         active = cmd_fresh and mode == 'track'
-        eff_q, eff_v = (q_des if active else dict(self.pos)), (v_des if active else {j.name: 0.0 for j in self.cfg.joints})
+        # in a hold only send joints we have a torque for, so the BeagleBone keeps its own last t_ff for the rest
+        eff_q, eff_v = (q_des, v_des) if active else ({n: p for n, p in self.pos.items() if n in t_ff and math.isfinite(p)}, {})
         try:
             self._sock.sendto(encode_cmd_packet(self._seq, ts_ms, mode if cmd_fresh else 'hold', eff_q, eff_v, t_ff), self.dest)
         except OSError:
@@ -72,11 +84,15 @@ class UdpArmBackend:
             if decoded is None:
                 continue
             _, self.mode, self.watchdog_ok, joints = decoded
-            self.rx_count, self._last_telem = self.rx_count + 1, joints
+            self.rx_count, self._last_telem, self._last_rx_s = self.rx_count + 1, joints, time.monotonic()
             for j in self.cfg.joints:
                 if j.name in joints:
-                    self.pos[j.name] = float(joints[j.name].get('p', self.pos[j.name]))
-                    self.vel[j.name], self.effort[j.name] = float(joints[j.name].get('v', 0.0)), float(joints[j.name].get('c', 0.0))
+                    p = joints[j.name]['p']
+                    self.pos[j.name] = math.nan if p is None else p
+                    self.setpoint[j.name] = joints[j.name].get('cmd', self.pos[j.name]) if p is not None else math.nan
+                    self.vel[j.name], self.effort[j.name] = joints[j.name]['v'], joints[j.name]['c']
+        if time.monotonic() - self._last_rx_s > self._link_timeout_s:
+            self.mode, self.watchdog_ok = 'no_link', False  # old telemetry says nothing about now
         return dict(self._last_telem)
 
     def close(self) -> None:
@@ -100,34 +116,44 @@ class ArmHwBridgeNode(Node):
         self._pub_wheels = bool(self.get_parameter('publish_wheel_zeros').value)
         self._backend = UdpArmBackend(cfg) if self._backend_name == 'udp' else MockArmBackend(cfg, str(self.get_parameter('initial_preset').value))
         self._last_cmd_q = dict(self._backend.pos)
-        self._last_cmd_v, self._last_cmd_tff = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
+        self._last_cmd_v, self._last_cmd_tff = {}, {}
         self._last_cmd_mode, self._last_cmd_s, self._tick = 'hold', -1e9, 0  # latest /arm/joint_cmd tracking
         self._js_pub = self.create_publisher(JointState, '/joint_states', 10)
         self._hw_pub = self.create_publisher(JointState, '/arm/hw_state', 10)
+        self._setpoint_pub = self.create_publisher(JointState, '/arm/hw_setpoint', 10)
         self._tel_pub = self.create_publisher(String, '/arm/hw_telemetry', 10)
         self.create_subscription(JointState, '/arm/joint_cmd', self._on_cmd, 10)
         self.create_timer(1.0 / self._rate_hz, self._on_timer)
         self.get_logger().info(f'arm_hw_bridge ready (backend={self._backend_name}, watchdog={self._watchdog_s*1e3:.0f} ms)')
 
     def _now_s(self) -> float:
-        return self.get_clock().now().nanoseconds * 1e-9
+        return time.monotonic()  # only used for timeouts, which must survive the system clock being set
 
     def _on_cmd(self, msg: JointState) -> None:
-        if not msg.name or len(msg.name) != len(msg.position):
+        if not msg.name or len(msg.name) != len(msg.position) or not all(map(math.isfinite, [*msg.position, *msg.velocity, *msg.effort])):
             return
         self._last_cmd_q = dict(zip(msg.name, msg.position))
         self._last_cmd_v = dict(zip(msg.name, msg.velocity)) if len(msg.velocity) == len(msg.name) else {}
         self._last_cmd_tff = dict(zip(msg.name, msg.effort)) if len(msg.effort) == len(msg.name) else {}
-        self._last_cmd_mode, self._last_cmd_s = (msg.header.frame_id or 'track'), self._now_s()
+        mode = msg.header.frame_id or 'track'
+        self._last_cmd_mode, self._last_cmd_s = (mode if mode in VALID_MODES else 'hold'), self._now_s()
 
     def _on_timer(self) -> None:
         now_s = self._now_s()
         cmd_fresh = (now_s - self._last_cmd_s) <= self._watchdog_s
         telem = self._backend.step(self._last_cmd_q, self._last_cmd_v, self._last_cmd_tff, self._last_cmd_mode, 1.0 / self._rate_hz, cmd_fresh, ts_ms=int(now_s * 1000))
+        self._tick += 1
+        if self._tick % 5 == 0:
+            self._tel_pub.publish(String(data=json.dumps({'backend': self._backend_name, 'mode': self._backend.mode, 'watchdog_ok': self._backend.watchdog_ok, 'cmd_fresh': cmd_fresh, 'joints': telem})))
+        if not self._backend.link_ok:
+            return  # nobody gets a joint state we didn't measure
         stamp, arm_names = self.get_clock().now().to_msg(), [j.name for j in self._cfg.joints]
         hw = JointState()
-        hw.header.stamp, hw.name = stamp, arm_names
+        hw.header.stamp, hw.header.frame_id, hw.name = stamp, self._backend.mode, arm_names  # mode -> arm_coordinator
         hw.position, hw.velocity, hw.effort = [self._backend.pos[n] for n in arm_names], [self._backend.vel[n] for n in arm_names], [self._backend.effort[n] for n in arm_names]
+        held = JointState(name=arm_names, position=[self._backend.setpoint[n] for n in arm_names])
+        held.header.stamp = stamp  # same stamp as hw_state, so arm_coordinator can pair them
+        self._setpoint_pub.publish(held)
         self._hw_pub.publish(hw)
         # publish /joint_states with symmetric mimic fingers (and optional zero wheels for standalone RViz)
         js = JointState()
@@ -139,9 +165,6 @@ class ArmHwBridgeNode(Node):
             js.name.extend(['left_finger_joint', 'right_finger_joint'])
             js.position.extend([0.5 * gr, -0.5 * gr])
         self._js_pub.publish(js)
-        self._tick += 1
-        if self._tick % 5 == 0:
-            self._tel_pub.publish(String(data=json.dumps({'backend': self._backend_name, 'mode': self._backend.mode, 'watchdog_ok': self._backend.watchdog_ok, 'cmd_fresh': cmd_fresh, 'joints': telem})))
 
     def destroy_node(self):
         self._backend.close()
