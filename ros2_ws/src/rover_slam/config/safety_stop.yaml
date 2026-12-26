@@ -43,9 +43,13 @@ safety_stop:
     crest_max_linear_vel: 0.20
 
     # safe-breadcrumb retreat: records verified safe poses (<= retreat_safe_tilt_deg) and
-    # automatically drives back uphill to the nearest safe breadcrumb if tilt enters restricted zone
+    # automatically drives back to the latest safe breadcrumb if tilt enters restricted zone: up again
+    # after sliding over a crest, slowly back down after climbing onto a slope that is too steep
     retreat_safe_tilt_deg: 15.0
     retreat_trigger_tilt_deg: 22.5
     retreat_breadcrumb_spacing_m: 0.45
     retreat_speed: 0.32
+    retreat_downhill_speed: 0.20
     retreat_timeout_sec: 8.0
+    # a retreat only runs while one of these Nav2 goals is active, so cancelling the goal stops the rover
+    goal_status_topics: [/navigate_to_pose/_action/status, /navigate_through_poses/_action/status]

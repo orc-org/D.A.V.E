@@ -28,8 +28,21 @@ def tilt_deg_from_quat(q_xyzw) -> Optional[float]:
     return tilt_and_pitch_deg_from_quat(q_xyzw)[0]
 
 
+def retreat_permitted(goal_active: bool, last_cmd_moving: bool, moving_cmd_age_sec: Optional[float]) -> bool:
+    """Return True while autonomous drive still wants to move, so a retreat may start or carry on.
+
+    During an active Nav2 goal a retreat may run through a short Nav2 pause (zero commands for up to 5 s).
+    With no active goal (cancelled, finished, or no Nav2) the last command itself must be recent motion.
+    """
+    if moving_cmd_age_sec is None:
+        return False
+    if goal_active:
+        return moving_cmd_age_sec <= 5.0
+    return last_cmd_moving and moving_cmd_age_sec <= 0.5
+
+
 class SafeBreadcrumbRetreat:
-    """Records verified low-tilt poses and steers back uphill to the nearest safe spot."""
+    """Records verified low-tilt poses and backs out to the last safe spot along the way the rover came."""
 
     def __init__(
         self,
@@ -38,11 +51,13 @@ class SafeBreadcrumbRetreat:
         spacing_m: float = 0.45,
         speed: float = 0.32,
         timeout_sec: float = 8.0,
+        downhill_speed: float = 0.20,
     ):
         self.safe_tilt_deg = float(safe_tilt_deg)  # tilt threshold to record safe poses and finish retreat (deg)
         self.trigger_tilt_deg = float(trigger_tilt_deg)  # 3D tilt that triggers automatic retreat to last safe pose (deg)
         self.spacing_m = max(0.15, float(spacing_m))  # minimum spacing between stored safe breadcrumbs (m)
         self.speed = max(0.10, float(speed))  # retreat linear speed back toward safe breadcrumb (m/s)
+        self.downhill_speed = min(self.speed, max(0.10, float(downhill_speed)))  # slower when the way out is downhill (m/s)
         self.timeout_sec = max(1.0, float(timeout_sec))  # hard time cap on one retreat attempt (s)
         self.trail: deque = deque(maxlen=25)  # recent verified safe (x, y) positions in odom
         self.active = False
@@ -75,11 +90,10 @@ class SafeBreadcrumbRetreat:
             return True
         if not (self.has_pose and self.trail and self.trigger_tilt_deg <= tilt_deg < 38.0):
             return False
-        # pick nearest verified safe pose at least 0.50 m away so retreat pulls clear of the brow
-        pts = list(self.trail)
-        far_enough = [p for p in pts if math.hypot(p[0] - self.x, p[1] - self.y) >= 0.50]
-        pool = far_enough if far_enough else pts
-        self.target = min(pool, key=lambda p: math.hypot(p[0] - self.x, p[1] - self.y))
+        # pick the latest safe pose at least 0.50 m away: the rover has just driven the ground in between,
+        # and 0.50 m pulls it clear of the brow
+        far_enough = [p for p in self.trail if math.hypot(p[0] - self.x, p[1] - self.y) >= 0.50]
+        self.target = (far_enough or list(self.trail))[-1]
         self.active = True
         self.start_t = float(now_sec)
         return True
@@ -95,10 +109,10 @@ class SafeBreadcrumbRetreat:
         dx_b = cy * dx_w + sy * dy_w
         dy_b = -sy * dx_w + cy * dy_w
         direction = 1.0 if dx_b >= 0.0 else -1.0
-        # never drive downhill while tilted: override direction to climb uphill if target disagrees
-        if abs(float(up_body[0])) > 0.15 and (float(up_body[0]) * direction) < 0.0:
-            direction = 1.0 if up_body[0] > 0.0 else -1.0
-        vx = direction * self.speed
+        # after climbing onto a slope the safe pose is below, so the way out is slowly back down; driving
+        # on uphill would only take the rover further onto the slope
+        downhill = (float(up_body[0]) * direction) < -0.15
+        vx = direction * (self.downhill_speed if downhill else self.speed)
         # steer the leading end (nose if forward, tail if reversing) gently toward the safe pose
         max_wz = 0.35 if abs(float(up_body[0])) > 0.35 else 0.60
         err = math.atan2(dy_b if direction > 0.0 else -dy_b, max(0.30, abs(dx_b)))
@@ -124,7 +138,7 @@ class SafetyStopFilter:
         crest_max_linear_vel: float = 0.20,
         retreat_safe_tilt_deg: float = 15.0, retreat_trigger_tilt_deg: float = 22.5,
         retreat_breadcrumb_spacing_m: float = 0.45, retreat_speed: float = 0.32,
-        retreat_timeout_sec: float = 8.0,
+        retreat_timeout_sec: float = 8.0, retreat_downhill_speed: float = 0.20,
     ):
         self.x_min = float(corridor_x_min_m)  # closest distance ahead/behind lidar_link (past bumper)
         self.x_max = float(corridor_x_max_m)  # stopping corridor reach ahead/behind lidar_link
@@ -148,6 +162,7 @@ class SafetyStopFilter:
         self.retreat = SafeBreadcrumbRetreat(
             safe_tilt_deg=retreat_safe_tilt_deg, trigger_tilt_deg=retreat_trigger_tilt_deg,
             spacing_m=retreat_breadcrumb_spacing_m, speed=retreat_speed, timeout_sec=retreat_timeout_sec,
+            downhill_speed=retreat_downhill_speed,
         )
         self.last_lidar_t: Optional[float] = None
         self.last_health_t: Optional[float] = None
@@ -219,7 +234,7 @@ class SafetyStopFilter:
         if reason and (not reason.startswith('tilt ') or self.tilt_deg >= 38.0):
             self.retreat.reset()
             return 0.0, 0.0, True, reason
-        # trigger or continue safe-breadcrumb uphill retreat when tilted into a restricted slope
+        # trigger or continue safe-breadcrumb retreat when tilted into a restricted slope
         if self.retreat.active or ((vx != 0.0 or wz != 0.0) and self.retreat.maybe_start(self.tilt_deg, now_sec)):
             return self.retreat.compute_cmd(self.up_body, self.front_blocked, self.rear_blocked)
         if reason:
@@ -251,11 +266,12 @@ def main(args=None):
     from ament_index_python.packages import get_package_share_directory
     import rclpy
     import yaml
+    from action_msgs.msg import GoalStatus, GoalStatusArray
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import qos_profile_action_status_default, qos_profile_sensor_data
     from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
     from std_msgs.msg import Bool
@@ -296,12 +312,38 @@ def main(args=None):
             self.create_subscription(Bool, p('health_topic'), lambda m: self.filt.update_health(m.data, self._now()), 10)
             self.last_vx, self.last_wz, self.nav_active, self.last_reason = 0.0, 0.0, False, ''
             self._last_nav_t: Optional[float] = None  # last time Nav2 commanded non-zero motion
+            self._last_cmd_moving = False
+            self._goal_active = {}  # goal status topic -> True while one of its goals is running
+            for topic in p('goal_status_topics'):
+                self.create_subscription(
+                    GoalStatusArray, topic, lambda m, t=topic: self._on_goal_status(t, m), qos_profile_action_status_default
+                )
             self.create_timer(0.1, self._watchdog)
+
+        def _on_goal_status(self, topic: str, msg: GoalStatusArray):
+            running = (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING)
+            self._goal_active[topic] = any(s.status in running for s in msg.status_list)
+            self._end_retreat_if_not_wanted()
+
+        def _retreat_permitted(self) -> bool:
+            age = None if self._last_nav_t is None else self._now() - self._last_nav_t
+            return retreat_permitted(any(self._goal_active.values()), self._last_cmd_moving, age)
+
+        def _end_retreat_if_not_wanted(self) -> bool:
+            """Stop the rover if a retreat is running but the goal was cancelled or finished."""
+            if not self.filt.retreat.active or self._retreat_permitted():
+                return False
+            self.filt.retreat.reset()
+            self._publish_cmd(0.0, 0.0, True, 'retreat ended: no active goal')
+            return True
 
         def _on_cmd(self, msg: Twist):
             now = self._now()
-            if msg.linear.x != 0.0 or msg.angular.z != 0.0:
+            self._last_cmd_moving = msg.linear.x != 0.0 or msg.angular.z != 0.0
+            if self._last_cmd_moving:
                 self._last_nav_t = now
+            if self._end_retreat_if_not_wanted():
+                return
             self._publish_cmd(*self.filt.filter_cmd(msg.linear.x, msg.angular.z, now))
 
         def _now(self) -> float:
@@ -365,19 +407,16 @@ def main(args=None):
             now = self._now()
             hard = self.filt.hard_stop_reason(now)
             self.stop_pub.publish(Bool(data=bool(hard) or self.filt.front_blocked or self.filt.rear_blocked))
-            # if autonomous drive was active recently (even if Nav2 paused on collision-ahead),
-            # trigger safe-breadcrumb retreat immediately whenever tilt enters the restricted zone
-            recent_nav = self._last_nav_t is not None and (now - self._last_nav_t) <= 5.0
-            if recent_nav and not self.filt.retreat.active and (not hard or hard.startswith('tilt ')):
+            # while a goal is running (even if Nav2 paused on collision-ahead), trigger safe-breadcrumb
+            # retreat immediately whenever tilt enters the restricted zone
+            if self._retreat_permitted() and not self.filt.retreat.active and (not hard or hard.startswith('tilt ')):
                 self.filt.retreat.maybe_start(self.filt.tilt_deg, now)
             self._publish_markers(bool(hard))
-            # pump active safe-breadcrumb retreat at 10 Hz until back on safe ground (or nav idle > 5 s)
+            # pump active safe-breadcrumb retreat at 10 Hz until back on safe ground or the goal ends
+            if self._end_retreat_if_not_wanted():
+                return
             if self.filt.retreat.active:
-                if not recent_nav:
-                    self.filt.retreat.reset()
-                    self._publish_cmd(0.0, 0.0, False, '')
-                else:
-                    self._publish_cmd(*self.filt.filter_cmd(self.last_vx, self.last_wz, now))
+                self._publish_cmd(*self.filt.filter_cmd(self.last_vx, self.last_wz, now))
                 return
             # if autonomous drive is moving and a hazard trips, clamp/zero velocity immediately
             if self.nav_active:
