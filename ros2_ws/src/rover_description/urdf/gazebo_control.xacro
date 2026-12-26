@@ -53,6 +53,7 @@
   </gazebo>
 
   <!-- wheel friction and gazebo material settings -->
+  <!-- no fdir1: it turns with the wheel, and with it the rover could barely steer on a slope -->
   <xacro:macro name="gazebo_wheel_props" params="link_name">
     <gazebo reference="${link_name}">
       <visual>
@@ -68,7 +69,6 @@
             <ode>
               <mu>0.8</mu>
               <mu2>0.8</mu2>
-              <fdir1>1 0 0</fdir1>
             </ode>
           </friction>
         </surface>
