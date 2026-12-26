@@ -225,8 +225,8 @@ def _l2_scan(ground, x, rng, slope_deg=0.0):
     return origin + d[ok] * (hit[ok] + rng.normal(0.0, 0.02, ok.sum()))[:, None]
 
 
-def _drive_l2(ground, slope_deg=0.0, extra=None):
-    tmap, rng = ElevationTraversabilityMap(), np.random.default_rng(1)
+def _drive_l2(ground, slope_deg=0.0, extra=None, **kwargs):
+    tmap, rng = ElevationTraversabilityMap(**kwargs), np.random.default_rng(1)
     for x in np.arange(0.0, 1.6, 0.1):
         pts = _l2_scan(ground, x, rng, slope_deg)
         tmap.update(pts if extra is None else np.vstack([pts, extra(rng)]), (x, 0.0, float(ground(np.array([x]))[0])))
@@ -308,3 +308,54 @@ def test_tall_post_stays_lethal_after_driving_away():
         # from 10 m away only one return, low on the post
         tmap.update(np.array([[3.05, 0.05, z0 + 0.2]]), robot_xyz=(-7.0, 0.0, z0))
         assert _cell_val(tmap, tmap.compute_occupancy(), 3.05, 0.05) == 100, z0
+
+
+def test_curb_above_wheel_radius_is_found_wherever_it_falls_in_a_tile():
+    for height in (0.16, 0.20, 0.25):
+        for edge in (3.0, 3.1, 3.2):
+            tmap, grid = _drive_l2(lambda x: np.where(x >= edge, height, 0.0), curb_cost=100)
+            rows = (_tiles(tmap, grid, edge - 0.3, edge + 0.3) == 100).any(axis=1)
+            assert rows.mean() >= 0.8, (height, edge)
+    tmap, grid = _drive_l2(lambda x: np.where(x >= 3.1, 0.10, 0.0), curb_cost=100)
+    assert not (_tiles(tmap, grid, 2.5, 3.7) == 100).any()
+
+
+def test_curb_costs_extra_but_can_still_be_climbed():
+    def curb(x):
+        return np.where(x >= 3.1, 0.16, 0.0)
+
+    tmap, grid = _drive_l2(curb)
+    near = _tiles(tmap, grid, 2.8, 3.4)
+    assert (near >= 80).any(axis=1).mean() >= 0.8 and not (near == 100).any()
+    # 0 turns the check off
+    tmap, grid = _drive_l2(curb, curb_cost=0)
+    assert (_tiles(tmap, grid, 2.8, 3.4) >= 80).any(axis=1).mean() < 0.3
+    # a rise the step check already blocks stays blocked, whatever a curb costs
+    tmap, grid = _drive_l2(lambda x: np.where(x >= 3.1, 0.40, 0.0))
+    assert (_tiles(tmap, grid, 2.8, 3.4) == 100).any(axis=1).all()
+
+
+def test_curb_check_leaves_ramps_and_their_foot_and_crest_alone():
+    k = math.tan(math.radians(18.0))
+    tmap, grid = _drive_l2(lambda x: k * x, slope_deg=18.0, curb_cost=100)
+    assert (_tiles(tmap, grid, 1.0, 4.0) == 100).mean() < 0.03
+    # flat, then an 18 deg ramp from 2.5 to 4.0 m, then flat
+    tmap, grid = _drive_l2(lambda x: k * np.clip(x - 2.5, 0.0, 1.5), curb_cost=100)
+    assert (_tiles(tmap, grid, 1.0, 4.5) == 100).mean() < 0.03
+    # a short steep ramp looks like a curb, but at the default cost it stays drivable
+    for length in (0.6, 0.9):
+        tmap, grid = _drive_l2(lambda x: k * np.clip(x - 2.5, 0.0, length))
+        assert not (_tiles(tmap, grid, 2.2, 3.7) == 100).any(), length
+
+
+def test_curb_along_y_is_found():
+    # edge in the middle of a tile, so neither the slope nor the step check sees it
+    tmap, rng = ElevationTraversabilityMap(curb_cost=100), np.random.default_rng(1)
+    for _ in range(16):
+        x, y = rng.uniform(-5.0, 5.0, (2, 4000))
+        z = np.where(y >= 3.15, 0.16, 0.0) + rng.normal(0.0, 0.005, 4000)
+        tmap.update(np.column_stack([x, y, z]), robot_xyz=(0.0, 0.0, 0.0))
+    grid = tmap.compute_occupancy()
+    row = int((3.15 - tmap.origin_y) // tmap.cs)
+    col = int((0.0 - tmap.origin_x) // tmap.cs)
+    assert (grid[row - 1:row + 2, col - 6:col + 7] == 100).any(axis=0).mean() >= 0.8

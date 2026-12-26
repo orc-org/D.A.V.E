@@ -18,6 +18,8 @@ global_traversability_node:
     max_slope_deg: 22.0
     slope_cost_exponent: 1.5
     max_step_m: 0.22
+    max_curb_m: 0.14
+    curb_cost: 80
     overhead_clearance_m: 1.5
     max_roughness_m: 0.08
     self_filter_x_m: 0.65

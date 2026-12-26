@@ -33,7 +33,7 @@ class ElevationTraversabilityMap:
         confirm_range_m: float = 7.0, range_weight_half_m: float = 4.0,
         tilt_rate_range_gain: float = 5.0,
         dropoff_caution_cost: int = 85, dropoff_confirm_scans: int = 3,
-        overhead_clearance_m: float = 1.5,
+        overhead_clearance_m: float = 1.5, max_curb_m: float = 0.14, curb_cost: int = 80,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
@@ -44,6 +44,8 @@ class ElevationTraversabilityMap:
         self.max_slope_deg = max(self.free_slope_deg + 1.0, float(max_slope_deg))  # slopes at/above this score 100 (lethal)
         self.slope_cost_exp = max(0.5, float(slope_cost_exponent))  # >1 keeps mild slopes cheap and steep ramps costly
         self.max_step_m = float(max_step_m)  # vertical step or single-tile height span cutoff for lethal (m)
+        self.max_curb_m = max(0.01, float(max_curb_m))  # sharp rise between level ground on both sides that counts as a curb (m)
+        self.curb_cost = int(max(0, min(100, int(curb_cost))))  # cost of a curb tile: 0 = check off, 100 = lethal
         self.overhead_m = max(0.5, float(overhead_clearance_m))  # returns this far above a tile's ground are overhead (m)
         self.max_roughness_m = max(1e-3, float(max_roughness_m))  # height std-dev cutoff for lethal rubble (m)
         # chassis self-mask half-extents (x, y) and height cap (z)
@@ -230,6 +232,30 @@ class ElevationTraversabilityMap:
         ground = np.maximum(np.minimum(low, np.where(known, zmean, np.inf)), rz)
         return z <= ground[idx] + self.overhead_m
 
+    def _curb_mask(self, z: np.ndarray, valid: np.ndarray) -> np.ndarray:
+        """Flag sharp rises that the ground slope on neither side explains.
+
+        A curb averaged into tiles looks like a short ramp, so height or slope alone cannot tell them
+        apart. A ramp carries on for at least one tile on one side; a curb is level on both sides:
+            tiles:  p a [mid] b n     rise = b - a, explained = max(a - p, n - b) * (tiles from a to b)
+        """
+        curb = np.zeros_like(valid)
+        for h, v, out in ((z, valid, curb), (z.T, valid.T, curb.T)):
+            for gap in (2, 3):  # 1 or 2 mixed tiles between a and b (2 when the curb runs diagonally)
+                p, a, b, n = h[:, :-gap - 2], h[:, 1:-gap - 1], h[:, gap + 1:-1], h[:, gap + 2:]
+                rise = b - a
+                sign = np.sign(rise)
+                explained = gap * np.maximum(0.0, np.maximum(sign * (a - p), sign * (n - b)))
+                hit = (np.abs(rise) - explained) >= self.max_curb_m
+                for m in range(gap + 3):
+                    hit = hit & v[:, m:m + hit.shape[1]]
+                if not hit.any():
+                    continue
+                low = np.minimum(a, b) + 0.25 * np.abs(rise)
+                for m in range(2, gap + 1):  # mark the mixed tiles, not the level ground below the curb
+                    out[:, m:m + hit.shape[1]] |= hit & (h[:, m:m + hit.shape[1]] > low)
+        return curb
+
     def compute_occupancy(self) -> np.ndarray:
         """Compute OccupancyGrid int8 values: -1 unknown, 0 free, 1-99 cost, 100 lethal."""
         valid = self.hits >= self.min_points
@@ -310,6 +336,13 @@ class ElevationTraversabilityMap:
             (slope_deg >= self.max_slope_deg) | (max_dz >= self.max_step_m)
             | (cell_span >= self.max_step_m) | (roughness >= self.max_roughness_m)
         )
+        # curbs cost extra but stay drivable (unless curb_cost is 100), so the rover goes around one if it can
+        if self.curb_cost > 0:
+            curb = self._curb_mask(z, valid)
+            if self.curb_cost >= 100:
+                lethal |= curb
+            else:
+                cost[curb] = np.maximum(cost[curb], self.curb_cost)
         # cap tiles only seen beyond confirm_range_m at 95 (high cost, non-lethal) so distant noisy
         # scans never permanently wall off flat ground before the rover drives closer to verify
         confirmed = self.min_obs_range <= self.confirm_range_m
@@ -397,7 +430,7 @@ def main(args=None):
                 'min_points_per_cell': 1, 'max_hits_per_cell': 20.0,
                 'free_slope_deg': 5.0, 'max_slope_deg': 22.0, 'slope_cost_exponent': 1.5,
                 'max_step_m': 0.22, 'max_roughness_m': 0.08,
-                'overhead_clearance_m': 1.5,
+                'overhead_clearance_m': 1.5, 'max_curb_m': 0.14, 'curb_cost': 80,
                 'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
                 'rolling': True,
                 'max_range_m': 12.0, 'min_dynamic_range_m': 4.5,

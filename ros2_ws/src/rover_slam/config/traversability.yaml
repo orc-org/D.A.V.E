@@ -39,6 +39,15 @@ traversability_node:
     max_slope_deg: 22.0
     slope_cost_exponent: 1.5  # >1 keeps gentle 5..10 deg slopes cheap while ramping 15..21 deg sharply
     max_step_m: 0.22
+    # curb: a sharp rise of max_curb_m or more that is level on both sides. Averaged into 0.30 m tiles it looks
+    #       like a short ramp, so the slope and step checks miss it below ~0.25 m. Default is just under the
+    #       0.15 m wheel radius (in Gazebo the rover already gets stuck on 0.13 m, that one is not marked).
+    #         0 = check off
+    #         80 = about the same as a 20 deg slope. Nav2 may still try the curb, and gets stuck on 0.18 m
+    #         100 = never drive over a curb. Also closes off the low sides of a ramp and most of a steep ramp under
+    #               ~1 m long. Nav2 took a 2.4 m wide 18 deg ramp in 3 of 9 Gazebo runs (6 of 8 at 80, 4 of 4 at 0)
+    max_curb_m: 0.14
+    curb_cost: 80
     max_roughness_m: 0.08
     # returns this far above the ground of the same tile are overhead (branch, bridge) and ignored
     overhead_clearance_m: 1.5
