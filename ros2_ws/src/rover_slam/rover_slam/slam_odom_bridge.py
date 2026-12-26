@@ -90,6 +90,57 @@ def sensor_to_base_twist(
     return v_base, w_base
 
 
+def rot_to_rotvec(rot: np.ndarray) -> np.ndarray:
+    """Convert a 3x3 rotation matrix to its axis-angle rotation vector (rad)."""
+    cos_val = max(-1.0, min(1.0, (float(np.trace(rot)) - 1.0) * 0.5))
+    theta = math.acos(cos_val)
+    # skew-symmetric entries equal 2 * sin(theta) * axis
+    skew = np.array([
+        rot[2, 1] - rot[1, 2],
+        rot[0, 2] - rot[2, 0],
+        rot[1, 0] - rot[0, 1],
+    ], dtype=np.float64)
+    sin_t = math.sin(theta)
+    if theta < 1e-4 or abs(sin_t) < 1e-6:
+        # small-angle limit: theta / (2 * sin(theta)) -> 0.5
+        return 0.5 * skew
+    return (theta / (2.0 * sin_t)) * skew
+
+
+class PoseTwistEstimator:
+    """Estimate body-frame linear and angular velocity from consecutive 6-DoF poses."""
+
+    def __init__(self, alpha: float = 0.5, max_dt_sec: float = 1.0):
+        self.alpha = max(0.05, min(1.0, float(alpha)))  # exponential moving average blend weight for new velocity samples (1.0 = unsmoothed)
+        self.max_dt_sec = float(max_dt_sec)  # reset velocity to zero if gap between scans exceeds this (s)
+        self.prev_t: Optional[np.ndarray] = None  # previous base position [x, y, z] in odom frame
+        self.prev_r: Optional[np.ndarray] = None  # previous 3x3 odom -> base rotation matrix
+        self.prev_sec: Optional[float] = None  # timestamp (s) of previous pose
+        self.v = np.zeros(3, dtype=np.float64)  # smoothed body-frame linear velocity [vx, vy, vz] (m/s)
+        self.w = np.zeros(3, dtype=np.float64)  # smoothed body-frame angular velocity [wx, wy, wz] (rad/s)
+
+    def update(self, t: np.ndarray, r: np.ndarray, stamp_sec: float) -> Tuple[np.ndarray, np.ndarray]:
+        if self.prev_sec is None or self.prev_t is None or self.prev_r is None:
+            self.prev_t, self.prev_r, self.prev_sec = t.copy(), r.copy(), float(stamp_sec)
+            return self.v.copy(), self.w.copy()
+        dt = float(stamp_sec) - self.prev_sec
+        if dt <= 1e-3 or dt > self.max_dt_sec:
+            # reject duplicate/backwards stamps or long dropouts instead of dividing into spikes
+            self.prev_t, self.prev_r, self.prev_sec = t.copy(), r.copy(), float(stamp_sec)
+            self.v[:] = 0.0
+            self.w[:] = 0.0
+            return self.v.copy(), self.w.copy()
+        # rotate world displacement into rover body frame (+X forward) for nav_msgs/Odometry twist
+        v_raw = (r.T @ (t - self.prev_t)) / dt
+        # body-frame relative rotation from prev_r to r converted to axis-angle rate
+        w_raw = rot_to_rotvec(self.prev_r.T @ r) / dt
+        a = self.alpha
+        self.v = a * v_raw + (1.0 - a) * self.v
+        self.w = a * w_raw + (1.0 - a) * self.w
+        self.prev_t, self.prev_r, self.prev_sec = t.copy(), r.copy(), float(stamp_sec)
+        return self.v.copy(), self.w.copy()
+
+
 class SlamPoseGuard:
     """Rejects non-finite poses, implausible single-step jumps, and stale streams."""
 
@@ -156,6 +207,7 @@ def main(args=None):
                 max_jump_rad=self.get_parameter('max_jump_rad').value,
                 timeout_sec=self.get_parameter('timeout_sec').value,
             )
+            self.twist_est = PoseTwistEstimator()
 
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -258,13 +310,20 @@ def main(args=None):
             tf_msg.transform.rotation.x, tf_msg.transform.rotation.y, tf_msg.transform.rotation.z, tf_msg.transform.rotation.w = q_base.tolist()
             self.tf_broadcaster.sendTransform(tf_msg)
 
-            # republish normalized odometry in odom -> base_frame
+            # republish normalized odometry in odom -> base_frame (fall back to pose-differenced twist
+            # when SLAM leaves twist zeroed out, e.g. FAST-LIO2, so Nav2 velocity regulation works)
+            stamp_sec = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            v_est, w_est = self.twist_est.update(t_base, r_base, stamp_sec if stamp_sec > 0.0 else self._now_sec())
             v_s = np.array([msg.twist.twist.linear.x, msg.twist.twist.linear.y, msg.twist.twist.linear.z], dtype=np.float64)
             w_s = np.array([msg.twist.twist.angular.x, msg.twist.twist.angular.y, msg.twist.twist.angular.z], dtype=np.float64)
-            if np.all(np.isfinite(v_s)) and np.all(np.isfinite(w_s)):
+            has_twist = (
+                np.all(np.isfinite(v_s)) and np.all(np.isfinite(w_s))
+                and (float(np.linalg.norm(v_s)) > 1e-6 or float(np.linalg.norm(w_s)) > 1e-6)
+            )
+            if has_twist:
                 v_base, w_base = sensor_to_base_twist(v_s, w_s, t_b2s, r_b2s)
             else:
-                v_base, w_base = np.zeros(3), np.zeros(3)
+                v_base, w_base = v_est, w_est
 
             out = Odometry()
             out.header.stamp = msg.header.stamp

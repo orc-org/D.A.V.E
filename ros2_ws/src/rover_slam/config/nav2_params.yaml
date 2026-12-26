@@ -60,13 +60,15 @@ controller_server:
       # skid-steer in-place turn before driving forward when heading error is large
       use_rotate_to_heading: true
       rotate_to_heading_angular_vel: 1.5
-      rotate_to_heading_min_angle: 1.1
-      max_angular_accel: 2.0
+      rotate_to_heading_min_angle: 0.80
+      # high angular accel lets tick-1 break skid-steer static friction on hills instead of stalling
+      max_angular_accel: 12.0
       use_velocity_scaled_lookahead_dist: true
       use_regulated_linear_velocity_scaling: true
       regulated_linear_scaling_min_radius: 1.0
       regulated_linear_scaling_min_speed: 0.40
-      use_cost_regulated_linear_velocity_scaling: true
+      # keep false so continuous slope costs (1..99) do not throttle uphill climbing speed
+      use_cost_regulated_linear_velocity_scaling: false
       cost_scaling_dist: 0.8
       cost_scaling_gain: 0.8
       inflation_cost_scaling_factor: 2.5
