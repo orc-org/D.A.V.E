@@ -118,3 +118,46 @@ def test_downhill_pitch_blocks_forward_but_allows_uphill_backup():
     filt.update_tilt([0.0, math.sin(rad_up / 2.0), 0.0, math.cos(rad_up / 2.0)])
     assert filt.filter_cmd(0.5, 0.0, now_sec=10.4)[:3] == (0.5, 0.0, False)
     assert filt.filter_cmd(-0.3, 0.0, now_sec=10.4)[:3] == (0.0, 0.0, True)
+
+
+def test_safe_breadcrumb_retreat_escapes_nose_down_tail_down_and_diagonal_tilt():
+    filt = _healthy_filter()
+    flat_ahead = np.array([[3.0, 0.0, -0.55]] * 6)
+    filt.update_lidar(flat_ahead, now_sec=10.0)
+    # record safe breadcrumbs along +x while flat on hilltop (x=0.0, 0.6, 1.2)
+    q_flat = [0.0, 0.0, 0.0, 1.0]
+    for i, x in enumerate((0.0, 0.6, 1.2)):
+        filt.update_pose(x, 0.0, q_flat, now_sec=10.0 + 0.1 * i)
+    assert len(filt.retreat.trail) == 3
+
+    # slide nose-down (+25 deg) onto steep lip at (2.0, 0.3) -> reverses uphill and steers tail right (wz > 0)
+    rad25 = math.radians(25.0)
+    q_down = [0.0, math.sin(rad25 / 2.0), 0.0, math.cos(rad25 / 2.0)]
+    filt.update_pose(2.0, 0.3, q_down, now_sec=10.4)
+    vx, wz, stopped, reason = filt.filter_cmd(0.5, 0.0, now_sec=10.4)
+    assert filt.retreat.active and not stopped and 'retreating' in reason
+    assert vx < -0.25 and wz > 0.0  # safe spot (1.2, 0.0) is behind-right -> nose swings left (wz > 0) to pull tail right
+
+    # rear obstacle during reverse retreat must still halt safely
+    rear_obs = np.array([[-0.75, 0.0, 0.0]] * 6)
+    filt.update_lidar(np.vstack([flat_ahead, rear_obs]), now_sec=10.5)
+    assert filt.filter_cmd(0.5, 0.0, now_sec=10.5)[:3] == (0.0, 0.0, True)
+    filt.update_lidar(flat_ahead, now_sec=10.6)
+
+    # once back on safe ground near (1.2, 0.0) with low tilt, retreat exits cleanly
+    filt.update_pose(1.3, 0.05, q_flat, now_sec=11.0)
+    assert not filt.retreat.active
+    assert filt.filter_cmd(0.5, 0.0, now_sec=11.0) == (0.5, 0.0, False, '')
+
+    # tail-down (-29 deg >= max_tilt_deg) with safe spot ahead at (1.2, 0.0) drives forward uphill instead of freezing
+    rad_m29 = math.radians(-29.0)
+    q_tail_down = [0.0, math.sin(rad_m29 / 2.0), 0.0, math.cos(rad_m29 / 2.0)]
+    filt.update_pose(0.4, 0.0, q_tail_down, now_sec=11.2)
+    vx, wz, stopped, _ = filt.filter_cmd(-0.3, 0.0, now_sec=11.2)
+    assert filt.retreat.active and not stopped and vx > 0.25
+
+    # extreme rollover tilt (>= 38 deg) always hard-stops and aborts retreat
+    rad40 = math.radians(40.0)
+    filt.update_pose(0.4, 0.0, [0.0, math.sin(rad40 / 2.0), 0.0, math.cos(rad40 / 2.0)], now_sec=11.3)
+    assert filt.filter_cmd(0.3, 0.0, now_sec=11.3)[:3] == (0.0, 0.0, True)
+    assert not filt.retreat.active
