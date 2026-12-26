@@ -26,9 +26,16 @@ class SafetyStopFilter:
         self,
         corridor_x_min_m: float, corridor_x_max_m: float,
         corridor_half_y_m: float, corridor_z_min_m: float, corridor_z_max_m: float,
+        min_scan_points: int, lidar_height_m: float, ramp_start_x_m: float,
+        ramp_max_deg: float, ramp_margin_m: float,
         min_obstacle_points: int, max_tilt_deg: float,
         lidar_timeout_sec: float, health_timeout_sec: float,
     ):
+        self.min_scan_pts = max(1, int(min_scan_points))  # fewer valid returns than this = blind LiDAR
+        # a drivable ramp starting at the wheels rises above z_min inside the box, so the box floor follows it
+        self.ramp_z0 = float(ramp_margin_m) - float(lidar_height_m)
+        self.ramp_x0, self.ramp_k = float(ramp_start_x_m), math.tan(math.radians(float(ramp_max_deg)))
+        self.lidar_blind = False
         self.x_min = float(corridor_x_min_m)  # closest distance ahead/behind lidar_link (past bumper)
         self.x_max = float(corridor_x_max_m)  # stopping corridor reach ahead/behind lidar_link
         self.half_y = float(corridor_half_y_m)  # corridor half-width (covers 0.60 m chassis + margin)
@@ -46,7 +53,9 @@ class SafetyStopFilter:
         self.last_lidar_t = float(now_sec)
         pts = np.asarray(pts_xyz, dtype=np.float64)
         pts = pts[np.all(np.isfinite(pts), axis=1)] if pts.size > 0 else np.empty((0, 3))
-        in_yz = (np.abs(pts[:, 1]) <= self.half_y) & (pts[:, 2] >= self.z_min) & (pts[:, 2] <= self.z_max)
+        self.lidar_blind = pts.shape[0] < self.min_scan_pts
+        z_floor = np.maximum(self.z_min, self.ramp_z0 + self.ramp_k * (np.abs(pts[:, 0]) - self.ramp_x0))
+        in_yz = (np.abs(pts[:, 1]) <= self.half_y) & (pts[:, 2] >= z_floor) & (pts[:, 2] <= self.z_max)
         x = pts[in_yz, 0]
         self.front_blocked = int(np.sum((x >= self.x_min) & (x <= self.x_max))) >= self.min_pts
         self.rear_blocked = int(np.sum((x <= -self.x_min) & (x >= -self.x_max))) >= self.min_pts
@@ -69,12 +78,16 @@ class SafetyStopFilter:
             return 'SLAM unhealthy'
         if self.last_lidar_t is None or (now_sec - self.last_lidar_t) > self.lidar_timeout:
             return 'LiDAR stream timed out'
+        if self.lidar_blind:
+            return 'LiDAR blind (too few valid returns)'
         if self.tilt_deg >= self.max_tilt_deg:
             return f'tilt {self.tilt_deg:.1f} deg >= {self.max_tilt_deg:.1f} deg'
         return ''
 
     def filter_cmd(self, vx: float, wz: float, now_sec: float) -> Tuple[float, float, bool, str]:
         """Gate autonomous (vx, wz); returns (out_vx, out_wz, stopped, reason)."""
+        if not (math.isfinite(vx) and math.isfinite(wz)):
+            return 0.0, 0.0, True, 'non-finite velocity command'
         reason = self.hard_stop_reason(now_sec)
         if reason:
             return 0.0, 0.0, True, reason
