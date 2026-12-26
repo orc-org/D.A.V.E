@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from rover_slam.arm_mask import ArmMask
 from rover_slam.slam_odom_bridge import quat_to_rot
 from rover_slam.traversability_node import read_xyz_from_pointcloud2
 
@@ -294,6 +295,7 @@ def main(args=None):
             self.filt = SafetyStopFilter(**{k: p(k) for k in filt_keys})
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
+            self.arm_mask = ArmMask(self.tf_buffer, p('arm_frames'), p('arm_mask_radius_m'), p('arm_tf_max_age_sec'))
             self._r_base_from_lidar: Optional[np.ndarray] = None  # static leveling rotation for tilted physical L2 mounts
             self.cmd_pub = self.create_publisher(Twist, p('cmd_out_topic'), 10)
             self.stop_pub = self.create_publisher(Bool, p('stop_topic'), 10)
@@ -352,7 +354,7 @@ def main(args=None):
         def _on_cloud(self, msg: PointCloud2):
             if msg.header.frame_id:
                 self.lidar_frame = msg.header.frame_id
-            pts = read_xyz_from_pointcloud2(msg)
+            pts = self.arm_mask.apply(read_xyz_from_pointcloud2(msg), self.lidar_frame, msg.header.stamp)
             # cache static base_footprint -> lidar_link rotation once so tilted L2 mounts stay level
             if self._r_base_from_lidar is None and self.base_frame and self.lidar_frame != self.base_frame:
                 try:
