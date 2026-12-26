@@ -23,6 +23,7 @@ setup(
     entry_points={
         'console_scripts': [
             'slam_odom_bridge = rover_slam.slam_odom_bridge:main',
+            'traversability_node = rover_slam.traversability_node:main',
         ],
     },
 )
