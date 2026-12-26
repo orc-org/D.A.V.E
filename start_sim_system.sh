@@ -109,6 +109,7 @@ pkill -f "NAVnode" 2>/dev/null
 pkill -f "rosapi" 2>/dev/null
 pkill -f "slam_odom_bridge" 2>/dev/null
 pkill -f "traversability_node" 2>/dev/null
+pkill -f "safety_stop" 2>/dev/null
 for bf in "$BACKENDS_DIR"/*.sh; do [ -f "$bf" ] && (source "$bf"; slam_stop); done
 sleep 1
 
@@ -180,6 +181,13 @@ if [ "$SLAM" != "none" ]; then
             -p use_sim_time:=true > /tmp/slam_traversability.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("traversability_node:$!:/tmp/slam_traversability.log")
+        # start independent bumper-corridor and tilt safety watchdog (/cmd_vel_nav -> /cmd_vel)
+        safety_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/safety_stop.yaml"
+        ros2 run rover_slam safety_stop --ros-args \
+            --params-file "$safety_cfg" \
+            -p use_sim_time:=true > /tmp/slam_safety_stop.log 2>&1 &
+        SLAM_PIDS+=("$!")
+        SLAM_CHECKS+=("safety_stop:$!:/tmp/slam_safety_stop.log")
     fi
 fi
 
@@ -208,6 +216,7 @@ cleanup() {
     [ "$SLAM" != "none" ] && declare -F slam_stop >/dev/null && slam_stop
     pkill -f "slam_odom_bridge" 2>/dev/null
     pkill -f "traversability_node" 2>/dev/null
+pkill -f "safety_stop" 2>/dev/null
     pkill -f "ign gazebo" 2>/dev/null
     pkill -f "gz sim" 2>/dev/null
     pkill -f "ruby.*gz" 2>/dev/null
