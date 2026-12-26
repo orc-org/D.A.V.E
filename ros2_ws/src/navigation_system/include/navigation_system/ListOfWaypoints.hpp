@@ -78,11 +78,22 @@ class ListOfWaypoints{
 
         void remove(ListNode* node);
 
+        /*
+            The remove-by-coordinate methods delete the waypoint NEAREST to the given position, if it is within
+            kRemoveRadius metres (measured in the local frame). They used to need an exact match, which almost
+            never happened: the add services send float32 and the remove services float64 (0.1 is stored as
+            0.100000001), a ResetHome rebase changes the stored coordinates, and a NAVDisplay shift-click sends
+            the clicked map position. Returns false when nothing is that close.
+        */
+        static constexpr double kRemoveRadius = 1.0;
+
+        ListNode* getNearestPoint(double x, double y, double maxDistance);
+
         bool removePoint(double x, double y);
 
         bool removeGeodeticPoint(double latitude, double longitude);
 
-        bool removeEarthCentredPoint(double x, double y, double z);  
+        bool removeEarthCentredPoint(double x, double y, double z);
 
         bool areEqual(Waypoint* point1, Waypoint* point2);
 };

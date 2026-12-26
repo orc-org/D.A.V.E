@@ -1,6 +1,7 @@
 #include "NAVnode.hpp"
 #include "nav_nmea.hpp"
 #include "nav_detour.hpp"
+#include "nav_fix.hpp"
 #include <algorithm>
 
 using std::placeholders::_1;
@@ -628,33 +629,31 @@ static bool eraseObstacleAt(Obstacle** obstacles, int& obstacleCount, int index)
     return true;
 }
 
+// Obstacles are removed like waypoints: the one whose centre is nearest, within
+// ListOfWaypoints::kRemoveRadius metres in the local frame. A 1e-6 match failed for float32 inputs
+// (and for any coordinate after a ResetHome rebase or from a NAVDisplay click).
 bool NAVnode::removeLocalObstacle_helper(double x, double y){
+    if (!std::isfinite(x) || !std::isfinite(y)) return false;
+    int nearest = -1;
+    double nearestDistance = ListOfWaypoints::kRemoveRadius;
     for(int i = 0; i < obstacleCount; i++){
-        if (std::abs(obstacles[i]->getX() - x) < 1e-6 && std::abs(obstacles[i]->getY() - y) < 1e-6){
-            return eraseObstacleAt(obstacles, obstacleCount, i);
+        const double d = std::hypot(obstacles[i]->getX() - x, obstacles[i]->getY() - y);
+        if (d <= nearestDistance){
+            nearest = i;
+            nearestDistance = d;
         }
     }
-    return false;
+    return nearest >= 0 && eraseObstacleAt(obstacles, obstacleCount, nearest);
 }
 
 bool NAVnode::removeGeodeticObstacle_helper(double latitude, double longitude){
-    for(int i = 0; i < obstacleCount; i++){
-        if (std::abs(obstacles[i]->getLatitude() - latitude) < 1e-6 && std::abs(obstacles[i]->getLongitude() - longitude) < 1e-6){
-            return eraseObstacleAt(obstacles, obstacleCount, i);
-        }
-    }
-    return false;
+    Waypoint position(longitude, latitude, 0.0, true);   // constructor order is (longitude, latitude, altitude)
+    return removeLocalObstacle_helper(position.getX(), position.getY());
 }
 
 bool NAVnode::removeEarthCentredObstacle_helper(double x, double y, double z){
-    for(int i = 0; i < obstacleCount; i++){
-        if (std::abs(obstacles[i]->getECEF_x() - x) < 1e-6 &&
-            std::abs(obstacles[i]->getECEF_y() - y) < 1e-6 &&
-            std::abs(obstacles[i]->getECEF_z() - z) < 1e-6){
-            return eraseObstacleAt(obstacles, obstacleCount, i);
-        }
-    }
-    return false;
+    Waypoint position(x, y, z, false);
+    return removeLocalObstacle_helper(position.getX(), position.getY());
 }
 
     // Constructor
@@ -866,7 +865,9 @@ void NAVnode::mainTimer(){
     }
 
     // check if we have arrived at the waypoint (we will count "arrival" as being within 2m)
-    if (nextWaypoint != nullptr && nextWaypoint->point != nullptr) {
+    // Only with a fix: before one, currentPosition is a placeholder at home, and a waypoint within 2 m of
+    // home was counted as reached and skipped.
+    if (hasFix && nextWaypoint != nullptr && nextWaypoint->point != nullptr) {
 
         double dx = nextWaypoint->point->getX() - currentPosition->getX();
         double dy = nextWaypoint->point->getY() - currentPosition->getY();
@@ -911,11 +912,9 @@ void NAVnode::mainTimer(){
 }
 
 void NAVnode::gpsFixCallback(const sensor_msgs::msg::NavSatFix::SharedPtr msg){
-    if (msg->status.status < 0 || !std::isfinite(msg->latitude) || !std::isfinite(msg->longitude)) {
+    if (msg->status.status < 0 || !nav_fix::isUsablePosition(msg->latitude, msg->longitude)) {
         have_prev_fix_ = false;
-        return;
-    }
-    if (std::abs(msg->latitude) < 1e-4 && std::abs(msg->longitude) < 1e-4) {
+        headingTracker_.reset();
         return;
     }
     const double alt = std::isfinite(msg->altitude) ? msg->altitude : 0.0;
@@ -929,14 +928,10 @@ void NAVnode::gpsFixCallback(const sensor_msgs::msg::NavSatFix::SharedPtr msg){
         const double dist = std::hypot(dx, dy);
         if (dt_s > 0.05) {
             lastSpeed = (dist / dt_s) * 3.6;  // km/h
-            if (dist > 0.05) {
-                double h = std::atan2(dx, dy);
-                if (h < 0.0) h += 2.0 * Waypoint::pi;
-                lastHeading = h;
-            }
         }
     }
     if (Waypoint::isHomeSet()) {
+        headingTracker_.update(updated->getX(), updated->getY(), lastHeading);
         prev_fix_x_ = updated->getX();
         prev_fix_y_ = updated->getY();
         prev_fix_ns_ = stamp_ns;
@@ -1269,8 +1264,17 @@ void NAVnode::selectRouteToEdit(const std::shared_ptr<SelectRoute::Request> requ
 
 void NAVnode::rebaseWaypointsToHome(){
     have_prev_fix_ = false;
+    headingTracker_.reset();
     if (currentPosition != nullptr) {
-        currentPosition->EarthCentred_To_Local();
+        if (hasFix) {
+            currentPosition->EarthCentred_To_Local();
+        } else {
+            // No fix yet: currentPosition is only a placeholder, not a measurement. Rebasing it moved it to
+            // wherever the old placeholder sat relative to the new home: thousands of km away when it was made
+            // before any home was set (its Earth-centred coordinates were then the centre of the Earth).
+            delete currentPosition;
+            currentPosition = new Waypoint(0.0, 0.0);
+        }
     }
     for (int i = 0; i < 5; ++i) {
         if (lastFiveWaypoints[i] != nullptr) {
@@ -1295,6 +1299,13 @@ void NAVnode::rebaseWaypointsToHome(){
 }
 
 void NAVnode::resetHome(const std::shared_ptr<ResetHome::Request> request, std::shared_ptr<ResetHome::Response> response){
+    if (!nav_fix::isUsablePosition(request->latitude, request->longitude)) {
+        RCLCPP_ERROR(this->get_logger(), "ResetHome rejected: latitude %f, longitude %f is not a valid position "
+                                         "(must be finite, |lat| <= 90, |lon| <= 180, and not 0, 0).",
+                     request->latitude, request->longitude);
+        response->success = false;
+        return;
+    }
     Waypoint* point = new Waypoint(request->longitude, request->latitude, 0, true); // constructor order is (longitude, latitude, altitude)
 
     if(point->setHome(point, request->password)) {

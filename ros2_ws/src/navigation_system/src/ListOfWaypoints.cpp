@@ -247,79 +247,36 @@ void ListOfWaypoints::remove(ListNode* node) {
     delete node;
 }
 
-bool ListOfWaypoints::removePoint(double x, double y) {
-    ListNode* current = head;
-
-    while (current != nullptr) {
-        if (current->point->getX() == x && current->point->getY() == y) {
-            if (current->previous != nullptr) {
-                current->previous->next = current->next;
-            } else {
-                head = current->next;
-            }
-
-            if (current->next != nullptr) {
-                current->next->previous = current->previous;
-            } else {
-                tail = current->previous;
-            }
-
-            delete current;
-            return true;
+ListNode* ListOfWaypoints::getNearestPoint(double x, double y, double maxDistance) {
+    ListNode* nearest = nullptr;
+    double nearestDistance = maxDistance;
+    for (ListNode* current = head; current != nullptr; current = current->next) {
+        const double d = std::hypot(current->point->getX() - x, current->point->getY() - y);
+        if (d <= nearestDistance) {
+            nearest = current;
+            nearestDistance = d;
         }
-        current = current->next;
     }
-    return false;   // reached the end of the list without a match
+    return nearest;
+}
+
+bool ListOfWaypoints::removePoint(double x, double y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) return false;
+    ListNode* node = getNearestPoint(x, y, kRemoveRadius);
+    if (node == nullptr) return false;
+    remove(node);
+    return true;
 }
 
 bool ListOfWaypoints::removeGeodeticPoint(double latitude, double longitude) {
-    ListNode* current = head;
-
-    while (current != nullptr) {
-        if (current->point->getLongitude() == longitude && current->point->getLatitude() == latitude) {
-            if (current->previous != nullptr) {
-                current->previous->next = current->next;
-            } else {
-                head = current->next;
-            }
-
-            if (current->next != nullptr) {
-                current->next->previous = current->previous;
-            } else {
-                tail = current->previous;
-            }
-
-            delete current;
-            return true;
-        }
-        current = current->next;
-    }
-    return false;
+    // compared in the local frame, so the radius is in metres; altitude does not change local x/y
+    Waypoint position(longitude, latitude, 0.0, true);   // constructor order is (longitude, latitude, altitude)
+    return removePoint(position.getX(), position.getY());
 }
 
 bool ListOfWaypoints::removeEarthCentredPoint(double x, double y, double z) {
-    ListNode* current = head;
-
-    while (current != nullptr) {
-        if (current->point->getECEF_x() == x && current->point->getECEF_y() == y && current->point->getECEF_z() == z) {
-            if (current->previous != nullptr) {
-                current->previous->next = current->next;
-            } else {
-                head = current->next;
-            }
-
-             if (current->next != nullptr) {
-                current->next->previous = current->previous;
-            } else {
-                tail = current->previous;
-            }
-
-            delete current;
-            return true;
-        }
-        current = current->next;
-    }
-    return false;
+    Waypoint position(x, y, z, false);
+    return removePoint(position.getX(), position.getY());
 }
 
 bool ListOfWaypoints::areEqual(Waypoint* point1, Waypoint* point2) {

@@ -9,6 +9,7 @@ Publishes:
 """
 import math
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from geometry_msgs.msg import Vector3
 from nav_msgs.msg import Odometry
@@ -57,8 +58,12 @@ class SimSensorBridge(Node):
         self.datum_lat = float(self.get_parameter('datum_latitude').value)
         self.datum_lon = float(self.get_parameter('datum_longitude').value)
         self.datum_alt = float(self.get_parameter('datum_altitude').value)
+        # No fallback geometry: a bad value stops the bridge at startup instead of running on a guess.
         self.wheel_radius = float(self.get_parameter('wheel_radius').value)
         self.wheel_separation = float(self.get_parameter('wheel_separation').value)
+        for name, value in (('wheel_radius', self.wheel_radius), ('wheel_separation', self.wheel_separation)):
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f'{name} must be finite and > 0, got {value}')
         self.gps_period_s = 1.0 / max(float(self.get_parameter('gps_rate_hz').value), 0.5)
         self.gps_var = float(self.get_parameter('gps_variance_m2').value)
 
@@ -97,7 +102,8 @@ class SimSensorBridge(Node):
             return
         names, vels = [], []
         for n, v in zip(msg.name, msg.velocity):
-            if ('left' in n or 'right' in n) and math.isfinite(v):
+            lname = n.lower()
+            if 'wheel' in lname and ('left' in lname or 'right' in lname) and math.isfinite(v):
                 names.append(n)
                 vels.append(float(v))
         if len(names) >= 2:
@@ -154,12 +160,11 @@ def main(args=None):
     node = SimSensorBridge()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
