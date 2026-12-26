@@ -19,6 +19,7 @@ class ElevationTraversabilityMap:
         free_slope_deg: float = 5.0, max_slope_deg: float = 22.0,
         max_step_m: float = 0.22, max_roughness_m: float = 0.08,
         self_filter_x_m: float = 0.50, self_filter_y_m: float = 0.45, self_filter_z_m: float = 0.90,
+        rolling: bool = True,
     ):
         self.cs = float(cell_size_m)  # side length of one square grid tile (m)
         self.nx = max(4, int(round(size_x_m / self.cs)))  # grid width in tiles along x
@@ -31,6 +32,7 @@ class ElevationTraversabilityMap:
         self.max_roughness_m = max(1e-3, float(max_roughness_m))  # height std-dev cutoff for lethal rubble (m)
         # chassis self-mask half-extents (x, y) and height cap (z)
         self.self_x, self.self_y, self.self_z = float(self_filter_x_m), float(self_filter_y_m), float(self_filter_z_m)
+        self.rolling = bool(rolling)  # when true, slides with rover; when false, locks origin for persistent global map
         self.origin_x: Optional[float] = None  # world x of the grid's bottom-left corner (snapped to cell_size_m)
         self.origin_y: Optional[float] = None  # world y of the grid's bottom-left corner (snapped to cell_size_m)
         self._reset_arrays()
@@ -43,12 +45,19 @@ class ElevationTraversabilityMap:
         self.z_min = np.full(shape, np.inf, dtype=np.float32)
         self.z_max = np.full(shape, -np.inf, dtype=np.float32)
 
+    def clear(self):
+        """Forget every tile; the next update() centers a new grid on the rover."""
+        self.origin_x = self.origin_y = None
+        self._reset_arrays()
+
     def _recenter(self, rx: float, ry: float):
         # snap grid origin to cell multiples so cells stay aligned while rolling
         new_ox = math.floor((rx - 0.5 * self.nx * self.cs) / self.cs) * self.cs
         new_oy = math.floor((ry - 0.5 * self.ny * self.cs) / self.cs) * self.cs
         if self.origin_x is None or self.origin_y is None:
             self.origin_x, self.origin_y = new_ox, new_oy
+            return
+        if not self.rolling:
             return
 
         dx = int(round((new_ox - self.origin_x) / self.cs))
@@ -242,6 +251,17 @@ def read_xyz_from_pointcloud2(msg) -> np.ndarray:
     return pts
 
 
+def frame_shift(old_tf, new_tf, robot_xyz) -> Tuple[float, float]:
+    """How far the grid frame moved between two (translation, rotation) grid <- local transforms.
+
+    Returns (turn in degrees, shift at the rover in meters). robot_xyz is in the local frame.
+    """
+    (t0, r0), (t1, r1) = old_tf, new_tf
+    robot = np.asarray(robot_xyz, dtype=np.float64)
+    turn, shift = r1 @ r0.T, (r1 @ robot + t1) - (r0 @ robot + t0)
+    return abs(math.degrees(math.atan2(turn[1, 0], turn[0, 0]))), float(np.hypot(*shift[:2]))
+
+
 def main(args=None):
     import rclpy
     from nav_msgs.msg import OccupancyGrid
@@ -258,6 +278,7 @@ def main(args=None):
             for k, v in (
                 ('cloud_topic', '/lidar/points'), ('output_topic', '/terrain/traversability'),
                 ('odom_frame', 'odom'), ('base_frame', 'base_footprint'), ('publish_rate_hz', 4.0),
+                ('local_frame', 'odom'), ('realign_yaw_deg', 0.0), ('realign_shift_m', 0.0),
             ):
                 self.declare_parameter(k, v)
             map_defaults = {
@@ -266,6 +287,7 @@ def main(args=None):
                 'free_slope_deg': 5.0, 'max_slope_deg': 22.0,
                 'max_step_m': 0.22, 'max_roughness_m': 0.08,
                 'self_filter_x_m': 0.50, 'self_filter_y_m': 0.45, 'self_filter_z_m': 0.90,
+                'rolling': True,
             }
             for k, v in map_defaults.items():
                 self.declare_parameter(k, v)
@@ -276,6 +298,10 @@ def main(args=None):
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
             self.pending: deque = deque(maxlen=4)
+            self.local_frame = self.get_parameter('local_frame').value
+            self.realign_yaw = float(self.get_parameter('realign_yaw_deg').value)
+            self.realign_shift = float(self.get_parameter('realign_shift_m').value)
+            self.drawn_tf = None  # grid <- local transform the current tiles were drawn with
             self.has_data, self.last_stamp = False, None
 
             # transient-local QoS works for both RViz Map display and Nav2 StaticLayer
@@ -291,6 +317,33 @@ def main(args=None):
             tr, q = tf.transform.translation, tf.transform.rotation
             rot = quat_to_rot([q.x, q.y, q.z, q.w])
             return None if rot is None else (np.array([tr.x, tr.y, tr.z], dtype=np.float64), rot)
+
+        def _realigned(self, tf, robot_xyz):
+            """Return (turn, shift) of the grid frame since the map was drawn if past a limit, else None."""
+            turn, shift = frame_shift(self.drawn_tf, tf, robot_xyz)
+            return (turn, shift) if (0.0 < self.realign_yaw < turn) or (0.0 < self.realign_shift < shift) else None
+
+        def _fits_map(self, stamp: Time) -> bool:
+            """Start the grid over when its frame jumped (GPS heading lock), so nothing is drawn twice.
+
+            False = leave this scan out: TF blends from the old to the new frame during the jump, and a scan from
+            that moment would be drawn somewhere in between.
+            """
+            if self.realign_yaw <= 0.0 and self.realign_shift <= 0.0:
+                return True
+            scan_tf = self._lookup_se3(self.odom_frame, self.local_frame, stamp)
+            newest_tf = self._lookup_se3(self.odom_frame, self.local_frame, Time())
+            robot = self._lookup_se3(self.local_frame, self.base_frame, stamp)
+            if scan_tf is None or newest_tf is None or robot is None:
+                return True
+            if self.drawn_tf is None:
+                self.drawn_tf = newest_tf
+            moved = self._realigned(newest_tf, robot[0])
+            if moved is not None:
+                self.tmap.clear()
+                self.drawn_tf = newest_tf
+                self.get_logger().info(f'{self.odom_frame} frame moved {moved[0]:.1f} deg / {moved[1]:.1f} m, starting a new map')
+            return self._realigned(scan_tf, robot[0]) is None
 
         def _on_cloud(self, msg: PointCloud2):
             self.pending.append(msg)
@@ -310,6 +363,8 @@ def main(args=None):
                 try:
                     cloud_tf = self._lookup_se3(self.odom_frame, cframe, stamp)
                     base_tf = self._lookup_se3(self.odom_frame, self.base_frame, stamp)
+                    if base_tf is not None and not self._fits_map(stamp):
+                        continue
                 except Exception as exc:
                     self.get_logger().warn(f'TF lookup failed ({self.odom_frame} -> {cframe}): {exc}', throttle_duration_sec=2.0)
                     continue

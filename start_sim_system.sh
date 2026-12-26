@@ -186,6 +186,14 @@ if [ "$SLAM" != "none" ]; then
             -p use_sim_time:=true > /tmp/slam_traversability.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("traversability_node:$!:/tmp/slam_traversability.log")
+        # start persistent 150 m x 150 m map-frame global traversability mapper (/terrain/traversability_global)
+        gtrav_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/global_traversability.yaml"
+        ros2 run rover_slam traversability_node --ros-args \
+            -r __node:=global_traversability_node \
+            --params-file "$gtrav_cfg" \
+            -p use_sim_time:=true > /tmp/slam_global_traversability.log 2>&1 &
+        SLAM_PIDS+=("$!")
+        SLAM_CHECKS+=("global_traversability_node:$!:/tmp/slam_global_traversability.log")
         # start independent bumper-corridor and tilt safety watchdog (/cmd_vel_nav -> /cmd_vel)
         safety_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/safety_stop.yaml"
         ros2 run rover_slam safety_stop --ros-args \

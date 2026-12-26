@@ -8,7 +8,7 @@ PKG_ROOT = Path(__file__).resolve().parents[1]
 
 def test_nav2_params_contract():
     cfg = yaml.safe_load((PKG_ROOT / 'config' / 'nav2_params.yaml').read_text(encoding='utf-8'))
-    assert cfg['bt_navigator']['ros__parameters']['global_frame'] == 'odom'
+    assert cfg['bt_navigator']['ros__parameters']['global_frame'] == 'map'
     assert cfg['bt_navigator']['ros__parameters']['robot_base_frame'] == 'base_footprint'
     planner = cfg['planner_server']['ros__parameters']['GridBased']
     assert planner['plugin'] == 'nav2_smac_planner/SmacPlanner2D'
@@ -17,11 +17,15 @@ def test_nav2_params_contract():
     assert ctrl['plugin'] == 'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController'
     assert ctrl['use_rotate_to_heading'] is True
 
-    for cmap_name in ('global_costmap', 'local_costmap'):
+    expected = {
+        'global_costmap': ('map', '/terrain/traversability_global'),
+        'local_costmap': ('odom', '/terrain/traversability'),
+    }
+    for cmap_name, (frame, topic) in expected.items():
         p = cfg[cmap_name][cmap_name]['ros__parameters']
-        assert p['global_frame'] == 'odom'
+        assert p['global_frame'] == frame
         assert p['robot_base_frame'] == 'base_footprint'
-        assert p['static_layer']['map_topic'] == '/terrain/traversability'
+        assert p['static_layer']['map_topic'] == topic
         assert p['static_layer']['trinary_costmap'] is False
         assert p['static_layer']['map_subscribe_transient_local'] is True
 

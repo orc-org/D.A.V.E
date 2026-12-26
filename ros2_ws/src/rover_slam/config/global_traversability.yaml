@@ -1,0 +1,28 @@
+# persistent map-frame traversability config for long back-and-forth Nav2 missions (PR 8)
+# launched as global_traversability_node; locks a 150 m x 150 m grid in map (ENU) at 1 Hz
+global_traversability_node:
+  ros__parameters:
+    cloud_topic: /lidar/points
+    output_topic: /terrain/traversability_global
+    odom_frame: map
+    base_frame: base_footprint
+    publish_rate_hz: 1.0
+    cell_size_m: 0.30
+    size_x_m: 150.0
+    size_y_m: 150.0
+    rolling: false
+    # map -> odom jumps when gnss_map_align locks its heading, which leaves everything drawn so far in the wrong
+    # place. Past either limit the map starts over from the current scan. 0 = that check off.
+    # Keep the turn above max_heading_std_deg in gnss_map_align.yaml, or refining the heading restarts it too
+    local_frame: odom
+    realign_yaw_deg: 15.0  # turn of the map frame
+    realign_shift_m: 0.0   # shift of the map frame at the rover; off, GPS wander alone passes 2-8 m now and then
+    min_points_per_cell: 1
+    max_hits_per_cell: 20.0
+    free_slope_deg: 5.0
+    max_slope_deg: 22.0
+    max_step_m: 0.22
+    max_roughness_m: 0.08
+    self_filter_x_m: 0.65
+    self_filter_y_m: 0.65
+    self_filter_z_m: 0.90
