@@ -18,6 +18,9 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <xacro:property name="s" value="${xacro.load_yaml(config_path)['sensors']}" />
+  <xacro:property name="use_lidar"  value="${str('$(arg enable_lidar)').lower() == 'true'}" />
+  <xacro:property name="use_imu"    value="${str('$(arg enable_imu)').lower() == 'true'}" />
+  <xacro:property name="use_camera" value="${str('$(arg enable_camera)').lower() == 'true'}" />
 
   <!-- LiDAR: mounted on top of the chassis -->
   <link name="lidar_link">
@@ -69,6 +72,7 @@
     <origin xyz="0 0 0" rpy="${-pi/2.0} 0 ${-pi/2.0}"/>
   </joint>
 
+  <xacro:if value="${use_lidar}">
   <gazebo reference="lidar_link">
     <sensor name="lidar" type="gpu_lidar">
       <topic>lidar</topic>
@@ -102,6 +106,7 @@
       </lidar>
     </sensor>
   </gazebo>
+  </xacro:if>
 
   <!-- one Gaussian noise block (white noise + constant bias + slow dynamic bias), per IMU axis -->
   <xacro:macro name="imu_noise" params="std bias_mean bias_std dyn_std">
@@ -123,6 +128,7 @@
                      bias_std="${s['imu_accel_bias_std']}" dyn_std="${s['imu_accel_dyn_bias_std']}"/>
   </xacro:macro>
 
+  <xacro:if value="${use_imu}">
   <gazebo reference="lidar_imu_link">
     <sensor name="lidar_imu" type="imu">
       <topic>lidar/imu</topic>
@@ -144,7 +150,9 @@
       </imu>
     </sensor>
   </gazebo>
+  </xacro:if>
 
+  <xacro:if value="${use_camera}">
   <gazebo reference="camera_link">
     <sensor name="depth_camera" type="rgbd_camera">
       <!-- an rgbd_camera publishes colour, depth and camera_info under this topic prefix -->
@@ -165,5 +173,6 @@
       </camera>
     </sensor>
   </gazebo>
+  </xacro:if>
 
 </robot>
