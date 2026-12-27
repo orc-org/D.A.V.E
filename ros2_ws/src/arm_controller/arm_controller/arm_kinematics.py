@@ -44,20 +44,30 @@ class ArmKinematics:
         # primary reach pitch joints (2 for analytic planar IK) and optional level-wrist pitch joint
         self._ik_pitch = [j for j in cfg.joints if j.role == 'ik_pitch']
         self._wrist_pitch = [j for j in cfg.joints if j.role == 'wrist_pitch']
-        # zero-pose planar link lengths measured from FK (l3 > 0 only when wrist_pitch is configured)
+        # zero-pose planar link lengths and elevation angles measured from FK (l3 > 0 only when wrist_pitch is
+        # configured). An angle is not 0 when the next joint sits above or below the link axis in the YAML
         t0 = self.forward_kinematics({})
-        self._l1 = self._l2 = self._l3 = 0.0
+        self._l1 = self._l2 = self._l3 = self._a1 = self._a2 = self._a3 = 0.0
         if len(self._ik_pitch) == 2:
             p1, p2, pt = t0[self._ik_pitch[0].name][:3, 3], t0[self._ik_pitch[1].name][:3, 3], t0['tool_tip'][:3, 3]
-            self._l1 = float(np.linalg.norm(p2 - p1))
+            self._l1, self._a1 = self._planar_link(p1, p2)
             if len(self._wrist_pitch) == 1:
                 p3 = t0[self._wrist_pitch[0].name][:3, 3]
-                self._l2, self._l3 = float(np.linalg.norm(p3 - p2)), float(np.linalg.norm(pt - p3))
+                (self._l2, self._a2), (self._l3, self._a3) = self._planar_link(p2, p3), self._planar_link(p3, pt)
             else:
-                self._l2 = float(np.linalg.norm(pt - p2))
+                self._l2, self._a2 = self._planar_link(p2, pt)
+
+    @staticmethod
+    def _planar_link(p0: np.ndarray, p1: np.ndarray) -> Tuple[float, float]:
+        """Return (length, elevation angle) of p0 -> p1 in the X-Z plane."""
+        dx, dz = float(p1[0] - p0[0]), float(p1[2] - p0[2])
+        return math.hypot(dx, dz), math.atan2(dz, dx)
 
     def clamp_joints(self, q_map: Dict[str, float]) -> Dict[str, float]:
-        """Return a full joint-position dict clamped strictly to configured limits."""
+        """Return a full joint-position dict clamped strictly to configured limits; NaN or inf raises ValueError."""
+        bad = [n for n, v in q_map.items() if not math.isfinite(v)]
+        if bad:  # min/max would quietly turn NaN into the upper limit and send the joint there
+            raise ValueError(f'joint position is not a finite number: {bad}')
         return {j.name: max(j.min_pos, min(j.max_pos, float(q_map.get(j.name, 0.0)))) for j in self.cfg.joints}
 
     def forward_kinematics(self, q_map: Dict[str, float]) -> Dict[str, np.ndarray]:
@@ -90,6 +100,8 @@ class ArmKinematics:
     ) -> Tuple[Dict[str, float], bool]:
         """Solve exact analytic 2-pitch or 3-pitch planar IK in base_link (X, Z); fallback to Jacobian."""
         q = self.clamp_joints({} if current_q is None else current_q)  # full clamped copy preserving other joints
+        if not all(map(math.isfinite, (target_x, target_z, tool_pitch_rad))):
+            return q, False
         if len(self._ik_pitch) != 2 or self._l1 <= 1e-6 or self._l2 <= 1e-6:  # non-2-pitch chain falls back
             return self.solve_jacobian_ik((target_x, self.cfg.base_mount_xyz[1], target_z), q)
         j1, j2 = self._ik_pitch  # primary shoulder and elbow pitch joint configs
@@ -97,8 +109,8 @@ class ArmKinematics:
         dx, dz = float(target_x) - float(p_sh[0]), float(target_z) - float(p_sh[2])  # target offset from shoulder
         has_w3 = len(self._wrist_pitch) == 1  # true if optional 3rd wrist_pitch joint is configured
         # for 3-pitch arms, back off from tool_tip to wrist_pitch pivot along desired claw pitch
-        wx = dx - self._l3 * math.cos(tool_pitch_rad) if has_w3 else dx  # link-2 tip target X
-        wz = dz + self._l3 * math.sin(tool_pitch_rad) if has_w3 else dz  # link-2 tip target Z
+        wx = dx - self._l3 * math.cos(self._a3 - tool_pitch_rad) if has_w3 else dx  # link-2 tip target X
+        wz = dz - self._l3 * math.sin(self._a3 - tool_pitch_rad) if has_w3 else dz  # link-2 tip target Z
         r = math.hypot(wx, wz)  # straight-line distance from shoulder to link-2 target
         r_min, r_max = abs(self._l1 - self._l2) + 1e-3, (self._l1 + self._l2) - 1e-3  # reachable annulus bounds
         clamped = (r < r_min) or (r > r_max)  # flag when target lies outside reachable ring
@@ -108,7 +120,8 @@ class ArmKinematics:
         cos_a2 = max(-1.0, min(1.0, (r_eff ** 2 - self._l1 ** 2 - self._l2 ** 2) / (2.0 * self._l1 * self._l2)))
         a2 = -math.acos(cos_a2) if elbow_up else math.acos(cos_a2)  # elbow bend (- bends down for elbow-up)
         a1 = math.atan2(wz, wx) - math.atan2(self._l2 * math.sin(a2), self._l1 + self._l2 * math.cos(a2))  # shoulder bend
-        raw_sol = {j1.name: -a1, j2.name: -a2}  # negate elevation -> ROS +Y pitch (+ down, - up)
+        # elevation relative to the zero pose, negated -> ROS +Y pitch (+ down, - up)
+        raw_sol = {j1.name: self._a1 - a1, j2.name: self._a2 - self._a1 - a2}
         if has_w3:  # set wrist_pitch so total pitch q1 + q2 + q3 equals tool_pitch_rad
             raw_sol[self._wrist_pitch[0].name] = float(tool_pitch_rad) - raw_sol[j1.name] - raw_sol[j2.name]
         in_limits = True  # tracks whether every solved joint stayed within configured limits
