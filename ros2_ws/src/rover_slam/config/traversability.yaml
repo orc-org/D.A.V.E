@@ -48,6 +48,10 @@ traversability_node:
     self_filter_x_m: 0.65
     self_filter_y_m: 0.65
     self_filter_z_m: 0.90
+    # the arm reaches past that box, see safety_stop.yaml
+    arm_frames: [upper_arm_link, forearm_link, wrist_link, tool_tip_link]
+    arm_mask_radius_m: 0.12
+    arm_tf_max_age_sec: 0.5
 
     # range gating & distance confidence (prevents pitching/downhill far grazing rays from
     # latching flat ground lethal while keeping distant tiles explorable until verified closer):

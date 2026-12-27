@@ -23,6 +23,13 @@ safety_stop:
     corridor_z_max_m: 0.45
     min_obstacle_points: 5
 
+    # the rover's own arm sits in the front box. Points within arm_mask_radius_m of the line through these
+    # links are ignored, so an obstacle that close to the arm isn't seen either. The radius covers the open claw
+    # (0.07 m) plus some lag while the arm moves. 0 = off, then the rover won't drive with the arm on
+    arm_frames: [upper_arm_link, forearm_link, wrist_link, tool_tip_link]
+    arm_mask_radius_m: 0.12
+    arm_tf_max_age_sec: 0.5  # an arm pose older than this isn't trusted, then the arm counts as an obstacle
+
     # hard stop limits (zeros both linear and angular velocity)
     max_tilt_deg: 28.0
     # directional downhill pitch limit: stays above traversability max_slope_deg (22 deg) so safe
