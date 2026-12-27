@@ -215,6 +215,7 @@ function connectROS() {
         // Advertise and Subscribe topics
         setupROSInterfaces();
         if (window.initNav2Debug) window.initNav2Debug(ros);
+        if (window.initArmControl) window.initArmControl(ros);
     });
 
     ros.on('error', (error) => {
@@ -238,6 +239,7 @@ function connectROS() {
         hudLatency.innerText = "-- ms";
         cleanupROSInterfaces();
         if (window.cleanupNav2Debug) window.cleanupNav2Debug();
+        if (window.cleanupArmControl) window.cleanupArmControl();
         if (!userDisconnected) {
             scheduleAutoReconnect();
         }

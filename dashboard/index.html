@@ -185,6 +185,65 @@
                 <button id="btn-toggle-view"></button>
             </div>
 
+            <!-- ROBOTIC ARM CONTROL SECTION (workspace pad + velocity joystick + numeric) -->
+            <section class="viewport-section glass-panel" id="arm-control-section" style="margin-bottom: 20px;">
+                <div class="panel-header">
+                    <h2>ROBOTIC ARM CONTROL</h2>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-family: monospace; font-size: 0.72rem;">
+                        <span style="color: var(--text-muted);">MODE:</span>
+                        <span id="arm-mode-badge" style="padding: 2px 8px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-weight: bold;">OFFLINE</span>
+                        <span style="color: var(--text-muted);">KEEP-OUT:</span>
+                        <span id="arm-keepout-badge" style="padding: 2px 8px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-weight: bold;">--</span>
+                        <span id="arm-tip-readout" style="color: #38bdf8;">tip X:-- Z:--</span>
+                        <button id="btn-arm-preset-stowed" class="neon-btn-blue" style="padding: 4px 10px; font-size: 0.7rem;">STOWED</button>
+                        <button id="btn-arm-preset-ready" class="neon-btn-green" style="padding: 4px 10px; font-size: 0.7rem;">READY</button>
+                        <button id="btn-arm-preset-pickup" class="neon-btn-amber" style="padding: 4px 10px; font-size: 0.7rem;">PICKUP</button>
+                        <button id="btn-arm-estop" class="neon-btn-red" style="padding: 4px 10px; font-size: 0.7rem;">ARM E-STOP</button>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; width: 100%; align-items: stretch;">
+                    <!-- Left: interactive 2D side-view workspace circle (drag amber dot) -->
+                    <div style="background: #050811; border-radius: 8px; border: 1px solid var(--border-color); overflow: hidden; display: flex; align-items: center; justify-content: center;">
+                        <canvas id="arm-workspace-canvas" width="460" height="340" style="width: 100%; height: 340px; display: block; cursor: crosshair; touch-action: none;"></canvas>
+                    </div>
+
+                    <!-- Right: virtual Cartesian joystick + wrist/gripper sliders + numeric inputs -->
+                    <div style="display: flex; flex-direction: column; gap: 10px; font-family: monospace; font-size: 0.74rem;">
+                        <div class="glass-panel" style="padding: 10px; display: flex; gap: 14px; align-items: center;">
+                            <canvas id="arm-joy-canvas" width="150" height="150" style="width: 150px; height: 150px; flex-shrink: 0; cursor: grab; touch-action: none;"></canvas>
+                            <div style="display: flex; flex-direction: column; gap: 8px; flex: 1;">
+                                <div style="color: var(--accent-blue); font-weight: bold;">JOG &amp; END EFFECTOR</div>
+                                <label style="display: flex; flex-direction: column; gap: 2px;">
+                                    <span>WRIST ROLL: <strong id="arm-roll-val">0°</strong></span>
+                                    <input type="range" id="arm-roll-slider" min="-180" max="180" step="1" value="0">
+                                </label>
+                                <label style="display: flex; flex-direction: column; gap: 2px;">
+                                    <span>GRIPPER: <strong id="arm-grip-val">5.0 cm</strong></span>
+                                    <input type="range" id="arm-grip-slider" min="0" max="10" step="0.5" value="5">
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="glass-panel" style="padding: 10px; display: flex; flex-direction: column; gap: 8px;">
+                            <div style="color: var(--accent-blue); font-weight: bold;">NUMERIC TARGETS</div>
+                            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                                <label>X(m) <input id="arm-num-x" type="number" step="0.02" value="0.95" style="width: 62px; background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px;"></label>
+                                <label>Z(m) <input id="arm-num-z" type="number" step="0.02" value="0.35" style="width: 62px; background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px;"></label>
+                                <button id="btn-arm-go-xz" class="neon-btn-blue" style="padding: 4px 10px; font-size: 0.7rem;">GO (X, Z)</button>
+                            </div>
+                            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                                <label>SH° <input id="arm-num-sh" type="number" step="1" value="-45" style="width: 50px; background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px;"></label>
+                                <label>EL° <input id="arm-num-el" type="number" step="1" value="65" style="width: 50px; background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px;"></label>
+                                <label>ROLL° <input id="arm-num-wr" type="number" step="1" value="0" style="width: 50px; background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px;"></label>
+                                <label>GR(cm) <input id="arm-num-gr" type="number" step="0.5" value="5.0" style="width: 50px; background: #0b1120; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px;"></label>
+                                <button id="btn-arm-send-joints" class="neon-btn-amber" style="padding: 4px 10px; font-size: 0.7rem;">SEND JOINTS</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- AUTONOMY & NAV2 DEBUG SECTION (local debugging panel) -->
             <section class="viewport-section glass-panel" id="nav2-debug-section" style="margin-bottom: 20px;">
                 <div class="panel-header">
@@ -1028,5 +1087,6 @@
     </div>
     <script src="app.js?v=33"></script>
     <script src="nav2_debug.js?v=1"></script>
+    <script src="arm_control.js?v=1"></script>
 </body>
 </html>
