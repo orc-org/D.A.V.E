@@ -4,6 +4,8 @@
 network: {bb_host: 192.168.1.50, cmd_port: 5500, state_port: 5501, watchdog_timeout_ms: 200, control_rate_hz: 200}
 
 safety:
+  # no joint feedback, or an arm that isn't following, for this long: the coordinator drops its goal
+  feedback_timeout_ms: 500
   max_temp_c: 75.0
   max_tilt_hold_deg: 38.0
   # keep-out boxes in base_link frame so IK and manual jogs never collide with chassis or L2 LiDAR
