@@ -63,6 +63,7 @@ def generate_launch_description():
 
     def dynamic_sim_nodes(context):
         sim_time = _as_bool(LaunchConfiguration('use_sim_time').perform(context))
+        en_arm = _as_bool(LaunchConfiguration('enable_arm').perform(context))
         en_lidar = _as_bool(LaunchConfiguration('enable_lidar').perform(context))
         en_imu = _as_bool(LaunchConfiguration('enable_imu').perform(context))
         en_camera = _as_bool(LaunchConfiguration('enable_camera').perform(context))
@@ -75,6 +76,7 @@ def generate_launch_description():
         robot_description_raw = xacro.process_file(
             xacro_path,
             mappings={
+                'enable_arm': 'true' if en_arm else 'false',
                 'enable_lidar': 'true' if en_lidar else 'false',
                 'enable_imu': 'true' if en_imu else 'false',
                 'enable_camera': 'true' if en_camera else 'false',
@@ -250,6 +252,11 @@ def generate_launch_description():
             'gz_flags',
             default_value='-r',
             description="Gazebo flags: '-r' (GUI) or '-r -s --headless-rendering' (server only)"
+        ),
+        DeclareLaunchArgument(
+            'enable_arm',
+            default_value='false',
+            description='Attach front-mounted robotic arm in Gazebo (default false keeps SLAM LiDAR FOV clear)'
         ),
         DeclareLaunchArgument('enable_lidar', default_value='true', description='Enable simulated 3D LiDAR'),
         DeclareLaunchArgument('enable_imu', default_value='true', description='Enable simulated LiDAR IMU'),
