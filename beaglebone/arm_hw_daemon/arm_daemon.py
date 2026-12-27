@@ -16,6 +16,7 @@ import yaml
 # allow running directly as a script on BeagleBone Debian without installing a wheel
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from can_transport import MockCanBus, SocketCanBus
+from cape_io import CapeSafetyIO, Pca9685Servo
 from cubemars_mit import ENTER_MOTOR_MODE, EXIT_MOTOR_MODE, MitLimits, joint_to_motor, motor_to_joint, pack_mit_command, unpack_mit_reply
 
 VALID_MODES = ('track', 'hold', 'estop')
@@ -81,7 +82,7 @@ class ArmHardwareDaemon:
     def __init__(
         self, config_path: Path, mock_can: bool = False, bind_host: str = '0.0.0.0',
         cmd_port: Optional[int] = None, state_port: Optional[int] = None,
-        can_iface: str = 'can0', lim: MitLimits = MitLimits(),
+        can_iface: str = 'can0', lim: MitLimits = MitLimits(), no_cape: bool = False,
     ):
         net, self.max_temp_c, self.specs, stowed = load_daemon_config(config_path)
         self.lim, self.mock_can = lim, bool(mock_can)
@@ -109,7 +110,18 @@ class ArmHardwareDaemon:
         self._rx_joints: Dict[str, Dict[str, float]] = {}  # latest raw targets from Jetson UDP packet
         self._rx_mode, self._rx_seq, self._last_rx_s = 'hold', 0, -1e9  # monotonic time of newest valid UDP packet
         self._jetson_ip: Optional[str] = None  # auto-learned from incoming Jetson command packets
-        self.mode, self.watchdog_ok, self.fault_latched = 'hold', False, False  # fault latches on over-temp/CAN err
+        cape_cfg = dict((yaml.safe_load(config_path.read_text(encoding='utf-8')) or {}).get('cape') or {})
+        cape_mock = self.mock_can or bool(no_cape)  # allow real-CAN bench testing before cape PCB is installed
+        self.mode, self.watchdog_ok, self.fault_latched, self.hw_armed = 'hold', False, False, bool(cape_mock)
+        self.cape = CapeSafetyIO(
+            mock=cape_mock, heartbeat_hz=float(cape_cfg.get('heartbeat_hz', 20.0)),
+            heartbeat_pin=str(cape_cfg.get('heartbeat_pin', 'P8_23')),
+            disarm_pin=str(cape_cfg.get('disarm_pin', 'P8_16')), armed_pin=str(cape_cfg.get('armed_pin', 'P8_27')),
+        )
+        self.servo = Pca9685Servo(
+            bus_num=int(cape_cfg.get('pca9685_i2c_bus', 2)), addr=int(cape_cfg.get('pca9685_addr', 0x40)),
+            freq_hz=float(cape_cfg.get('servo_freq_hz', 50.0)), mock=cape_mock,
+        )
 
     def start(self) -> None:
         """Enable all CubeMars motors in MIT mode and seed cmd_pos from initial encoder feedback."""
@@ -155,7 +167,14 @@ class ArmHardwareDaemon:
         dt = max(1e-4, float(dt))
         self._drain_udp_commands(now_s)
         self.watchdog_ok = (now_s - self._last_rx_s) <= self.watchdog_s
-        self.mode = 'hold' if (self.fault_latched or not self.watchdog_ok or self._rx_mode == 'hold') else ('estop' if self._rx_mode == 'estop' else 'track')
+        sw_disarm = self.fault_latched or (self._rx_mode == 'estop')
+        self.hw_armed = self.cape.tick(now_s, sw_disarm=sw_disarm)
+        if self._rx_mode == 'estop':
+            self.mode = 'estop'  # preserve estop telemetry even after SW_DISARM# drops ARMED_MON
+        elif not self.hw_armed or self.fault_latched or not self.watchdog_ok or self._rx_mode == 'hold':
+            self.mode = 'hold'
+        else:
+            self.mode = 'track'
         for s in self.specs:
             rx = self._rx_joints.get(s.name) or {}
             t_ff = max(-s.max_torque_nm, min(s.max_torque_nm, float(rx.get('t_ff', 0.0))))
@@ -172,12 +191,14 @@ class ArmHardwareDaemon:
                 self.bus.send(s.can_id, pack_mit_command(pm, vm, s.kp, s.kd, tff_m, self.lim))
             elif s.driver_type == 'pwm_servo':
                 self.measured[s.name]['p'] = round(self.cmd_pos[s.name], 5)
-                if not self.mock_can:
-                    frac = (self.cmd_pos[s.name] - s.min_pos) / max(1e-6, s.max_pos - s.min_pos)
-                    _write_pwm_us(s.pwm_chip, int(s.min_us + frac * (s.max_us - s.min_us)))
+                frac = (self.cmd_pos[s.name] - s.min_pos) / max(1e-6, s.max_pos - s.min_pos)
+                pulse_us = s.min_us + frac * (s.max_us - s.min_us)
+                self.servo.set_pulse_us(s.pwm_chip, pulse_us)
+                if (not self.mock_can) and (not self.servo.is_open):
+                    _write_pwm_us(s.pwm_chip, int(pulse_us))
         self._drain_can_replies()
         if self._jetson_ip is not None:
-            pkt = json.dumps({'seq': self._rx_seq, 'mode': self.mode, 'watchdog_ok': self.watchdog_ok, 'joints': self.measured}, separators=(',', ':')).encode('utf-8')
+            pkt = json.dumps({'seq': self._rx_seq, 'mode': self.mode, 'watchdog_ok': self.watchdog_ok, 'hw_armed': self.hw_armed, 'joints': self.measured}, separators=(',', ':')).encode('utf-8')
             try:
                 self._sock.sendto(pkt, (self._jetson_ip, self.state_port))
             except OSError:
@@ -189,6 +210,8 @@ class ArmHardwareDaemon:
                 self.bus.send(s.can_id, EXIT_MOTOR_MODE)
             except OSError:
                 pass
+        self.cape.close()
+        self.servo.close()
         self.bus.close()
         self._sock.close()
 
@@ -198,11 +221,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description='BeagleBone AI-64 CubeMars AK45-36 real-time arm daemon')
     ap.add_argument('--config', type=Path, default=default_cfg)
     ap.add_argument('--mock-can', action='store_true', help='Use in-memory MockCanBus instead of SocketCAN can0')
+    ap.add_argument('--no-cape', action='store_true', help='Bypass ORC-CTRL-COMP cape GPIO/PCA9685 for bare bench testing')
     ap.add_argument('--can-iface', default='can0')
     ap.add_argument('--cmd-port', type=int, default=None)
     ap.add_argument('--state-port', type=int, default=None)
     args = ap.parse_args()
-    daemon = ArmHardwareDaemon(args.config, mock_can=args.mock_can, cmd_port=args.cmd_port, state_port=args.state_port, can_iface=args.can_iface)
+    daemon = ArmHardwareDaemon(args.config, mock_can=args.mock_can, cmd_port=args.cmd_port, state_port=args.state_port, can_iface=args.can_iface, no_cape=args.no_cape)
     running = True
     def _stop(_sig, _frame):
         nonlocal running

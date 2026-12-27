@@ -3,6 +3,9 @@
 # ROS right-hand frame (+X forward, +Y left, +Z up): +Y pitch tilts downward, -Y pitch tilts upward
 network: {bb_host: 192.168.1.50, cmd_port: 5500, state_port: 5501, watchdog_timeout_ms: 200, control_rate_hz: 200}
 
+# provisional ORC-CTRL-COMP cape hardware map (Rev 0.2; edit here if PCB pins/bus change)
+cape: {heartbeat_pin: P8_23, heartbeat_hz: 20.0, disarm_pin: P8_16, armed_pin: P8_27, pca9685_i2c_bus: 2, pca9685_addr: 0x40, servo_freq_hz: 50.0}
+
 safety:
   max_temp_c: 75.0
   max_tilt_hold_deg: 38.0

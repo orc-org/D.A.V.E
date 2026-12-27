@@ -50,6 +50,7 @@ class UdpArmBackend:
         self._sock.setblocking(False)
         self.bound_port: int = self._sock.getsockname()[1]  # actual local port (useful when state_port=0)
         self._seq, self.rx_count, self.mode, self.watchdog_ok = 0, 0, 'hold', False
+        self.hw_armed: Optional[bool] = None  # P8.27 ARMED_MON reported by BeagleBone cape
         self.pos = {j.name: float(cfg.presets.get('stowed', {}).get(j.name, 0.0)) for j in cfg.joints}
         self.vel, self.effort = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
         self._last_telem: Dict[str, Dict[str, float]] = {}
@@ -72,6 +73,12 @@ class UdpArmBackend:
             if decoded is None:
                 continue
             _, self.mode, self.watchdog_ok, joints = decoded
+            try:
+                raw_dict = json.loads(raw.decode('utf-8'))
+                if 'hw_armed' in raw_dict:
+                    self.hw_armed = bool(raw_dict['hw_armed'])
+            except Exception:
+                pass
             self.rx_count, self._last_telem = self.rx_count + 1, joints
             for j in self.cfg.joints:
                 if j.name in joints:
@@ -143,7 +150,10 @@ class ArmHwBridgeNode(Node):
         self._js_pub.publish(js)
         self._tick += 1
         if self._tick % 5 == 0:
-            self._tel_pub.publish(String(data=json.dumps({'backend': self._backend_name, 'mode': self._backend.mode, 'watchdog_ok': self._backend.watchdog_ok, 'cmd_fresh': cmd_fresh, 'joints': telem})))
+            payload = {'backend': self._backend_name, 'mode': self._backend.mode, 'watchdog_ok': self._backend.watchdog_ok, 'cmd_fresh': cmd_fresh, 'joints': telem}
+            if getattr(self._backend, 'hw_armed', None) is not None:
+                payload['hw_armed'] = self._backend.hw_armed
+            self._tel_pub.publish(String(data=json.dumps(payload)))
 
     def destroy_node(self):
         self._backend.close()

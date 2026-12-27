@@ -87,7 +87,58 @@ def test_full_jetson_udp_to_beaglebone_can_loopback():
         # shoulder_pitch moved smoothly from stowed (-1.396 rad) toward ready (-0.785 rad) through real MIT CAN bytes
         assert jetson.pos['shoulder_pitch'] > cfg.presets['stowed']['shoulder_pitch'] + 0.3
         assert math.isclose(jetson.pos['gripper'], target['gripper'], abs_tol=0.01)
-        assert telem['shoulder_pitch']['temp'] == 32.0
+        assert telem['shoulder_pitch']['temp'] == 32.0 and jetson.hw_armed is True
     finally:
         jetson.close()
+        daemon.close()
+
+
+def test_cape_watchdog_heartbeat_disarm_and_pca9685_servo():
+    from cape_io import CapeSafetyIO
+    from bench_check import _send_and_read
+    from can_transport import MockCanBus
+    from cubemars_mit import ENTER_MOTOR_MODE
+
+    daemon = ArmHardwareDaemon(CFG_PATH, mock_can=True, bind_host='127.0.0.1', cmd_port=0, state_port=0)
+    try:
+        daemon.start()
+        # 20 Hz square wave (25 ms half-period = 40 edges/s) over 250 ms should emit ~10 edges
+        t = 1.0
+        for _ in range(50):
+            daemon._rx_mode, daemon._last_rx_s = 'track', t
+            daemon.step(now_s=t, dt=0.005)
+            t += 0.005
+        assert daemon.cape.hb_toggles >= 9 and daemon.cape.disarm_n == 1
+
+        # physical ARM button disarmed (P8.27 low) must force 'hold' even with fresh track commands
+        daemon.cape.mock_hw_armed = False
+        daemon._rx_mode, daemon._last_rx_s = 'track', t
+        daemon.step(now_s=t, dt=0.005)
+        assert daemon.hw_armed is False and daemon.mode == 'hold'
+
+        # software E-stop pulls P8.16 low and must keep reporting 'estop' even after ARMED_MON drops low
+        daemon._rx_mode, daemon._last_rx_s = 'estop', t + 0.005
+        daemon.step(now_s=t + 0.005, dt=0.005)
+        assert daemon.cape.disarm_n == 0 and daemon.hw_armed is False and daemon.mode == 'estop'
+
+        # real-hardware CapeSafetyIO without bound GPIO must fail closed (hw_armed=False); --no-cape mocks cape I/O
+        real_cape = CapeSafetyIO(mock=False)
+        assert real_cape.tick(now_s=2.0, sw_disarm=False) is False
+        real_cape.close()
+        no_cape_d = ArmHardwareDaemon(CFG_PATH, mock_can=True, bind_host='127.0.0.1', cmd_port=0, state_port=0, no_cape=True)
+        assert no_cape_d.cape.mock is True and no_cape_d.hw_armed is True
+        no_cape_d.close()
+
+        # verify cape GPIO pin map and PCA9685 servo settings loaded from arm_config.yaml
+        assert daemon.cape.pins == {'hb': 'P8_23', 'disarm': 'P8_16', 'armed': 'P8_27'} and daemon.servo.freq_hz == 50.0
+        # PCA9685 50 Hz servo math: 1500 us out of 20000 us -> ~307 ticks
+        assert abs(daemon.servo.us_to_ticks(1500.0) - 307) <= 1
+        assert 0 in daemon.servo.last_ticks
+
+        # bench_check filters replies by target CAN ID and ignores unrelated motors
+        bus = MockCanBus(initial_positions={1: 0.2, 2: -0.5})
+        bus.send(2, ENTER_MOTOR_MODE)  # queue an unrelated motor-2 reply first
+        rep = _send_and_read(bus, 1, ENTER_MOTOR_MODE, MitLimits(), timeout_s=0.0)
+        assert rep is not None and rep[0] == 1 and math.isclose(rep[1], 0.2, abs_tol=0.02)
+    finally:
         daemon.close()
