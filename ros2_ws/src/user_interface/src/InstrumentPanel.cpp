@@ -1,4 +1,5 @@
 #include "user_interface/InstrumentPanel.hpp"
+#include <algorithm>
 
 void InstrumentPanel::handleInput()
 {
@@ -9,7 +10,7 @@ void InstrumentPanel::handleInput()
 
 void InstrumentPanel::Update(float dt)
 {
-    for(Instrument* instrument : _instruments)
+    for(auto& instrument : _instruments)
     {
         instrument->Update(dt);
     }
@@ -17,18 +18,17 @@ void InstrumentPanel::Update(float dt)
     handleInput();
 }
 
-void InstrumentPanel::addInstrument(Instrument* instrument)
+void InstrumentPanel::addInstrument(std::unique_ptr<Instrument> instrument)
 {
-    _instruments.push_back(instrument);
+    _instruments.push_back(std::move(instrument));
 }
 
 void InstrumentPanel::removeInstrument(Vector2 mousePosition)
 {
-    for (int i = 0; i < _instruments.size(); i++)
-    {
-        if (_instruments.at(i)->isClicked(mousePosition))
-            _instruments.erase(_instruments.begin() + i);
-    }
+    _instruments.erase(
+        std::remove_if(_instruments.begin(), _instruments.end(),
+            [&](const auto& instrument) { return instrument->isClicked(mousePosition); }),
+        _instruments.end());
 }
 
 void InstrumentPanel::drawEditingOverlay() const
@@ -43,7 +43,7 @@ void InstrumentPanel::Draw(RenderTexture2D& canvas) const
     BeginTextureMode(canvas);
         ClearBackground(BLACK);
 
-        for(Instrument* instrument : _instruments) instrument->Draw();
+        for(const auto& instrument : _instruments) instrument->Draw();
 
         if (_state == InstrumentPanelState::EDITING_MODE) drawEditingOverlay();
          

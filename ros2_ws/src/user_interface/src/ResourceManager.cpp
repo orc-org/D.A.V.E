@@ -1,5 +1,6 @@
 #include "user_interface/ResourceManager.hpp"
 #include "user_interface/ResourceKeys.hpp"
+#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <stdexcept>
 
 void ResourceManager::Unload()
@@ -21,12 +22,12 @@ void ResourceManager::Unload()
 
 void ResourceManager::Load()
 {
-    ChangeDirectory(TextFormat("%s/../assets/images", GetApplicationDirectory()));
+    const std::string images = ament_index_cpp::get_package_share_directory("user_interface") + "/assets/images/";
 
-    loadTexture(RK::BACKGROUND, "Floor.png");
+    loadTexture(RK::BACKGROUND, images + "Floor.png");
 
-    loadTexture(RK::ORTHOGRAPHIC_DAVE, "Orthographic_DaVE.png");
-    loadTexture(RK::ISOMETRIC_DAVE,  "Isometric_DaVE.png");
+    loadTexture(RK::ORTHOGRAPHIC_DAVE, images + "Orthographic_DaVE.png");
+    loadTexture(RK::ISOMETRIC_DAVE,  images + "Isometric_DaVE.png");
 
     TraceLog(LOG_INFO, "ResourceManager: loaded %d textures", (int)_textures.size());
     TraceLog(LOG_INFO, "ResourceManager: loaded %d images", (int)_images.size());

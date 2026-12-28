@@ -25,7 +25,7 @@ protected:
 
 public:
     Instrument() = default;
-    ~Instrument() = default;
+    virtual ~Instrument() = default;
 
     inline bool isClicked(Vector2 mousePosition)
     {
