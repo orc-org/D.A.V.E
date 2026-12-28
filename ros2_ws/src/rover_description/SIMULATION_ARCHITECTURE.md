@@ -213,7 +213,7 @@ During development and testing, several critical bugs were diagnosed and permane
 ### 6.1 URDF / Xacro Files ([`urdf/`](urdf))
 * [`rover.urdf.xacro`](urdf/rover.urdf.xacro): Main entry point. Loads physical dimensions from [`config/physical_params.yaml`](config/physical_params.yaml), defines `base_footprint`, `base_link`, instantiates the four wheels via `<xacro:macro name="wheel">`, and includes [`sensors.xacro`](urdf/sensors.xacro).
 * [`sensors.xacro`](urdf/sensors.xacro): Defines the simulated perception payload (`lidar_link`, `imu_link`, `camera_link` + optical frame) and attaches Gazebo Fortress `gpu_lidar`, `imu`, and `rgbd_camera` sensors parameterized from [`config/physical_params.yaml`](config/physical_params.yaml).
-* [`gazebo_control.xacro`](urdf/gazebo_control.xacro): Injects Gazebo Fortress plugins (`DiffDrive`, `JointStatePublisher`, and `Sensors`), defines surface friction coefficients ($\mu_1 = 0.8, \mu_2 = 0.8$, with directional friction vector `<fdir1>1 0 0</fdir1>`), and sets ambient/diffuse/specular visual materials.
+* [`gazebo_control.xacro`](urdf/gazebo_control.xacro): Injects Gazebo Fortress plugins (`DiffDrive`, `JointStatePublisher`, and `Sensors`), defines surface friction coefficients ($\mu_1 = 0.8, \mu_2 = 0.8$, the same in every direction), and sets ambient/diffuse/specular visual materials.
 * [`inertial_macros.xacro`](urdf/inertial_macros.xacro): Provides standard mathematical formulas for moments of inertia:
   * Box: $I_{xx} = \frac{1}{12}m(y^2+z^2), \quad I_{yy} = \frac{1}{12}m(x^2+z^2), \quad I_{zz} = \frac{1}{12}m(x^2+y^2)$
   * Cylinder along Y-axis (wheels): $I_{yy} = \frac{1}{2}m r^2, \quad I_{xx} = I_{zz} = \frac{1}{12}m(3r^2+l^2)$

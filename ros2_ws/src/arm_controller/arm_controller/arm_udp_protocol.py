@@ -1,6 +1,7 @@
 """Shared Jetson <-> BeagleBone AI-64 UDP wire protocol (pure Python, zero ROS deps)."""
 
 import json
+import math
 from typing import Any, Dict, Optional, Tuple
 
 VALID_MODES = ('track', 'hold', 'estop')
@@ -36,6 +37,15 @@ def decode_state_packet(raw: bytes) -> Optional[Tuple[int, str, bool, Dict[str, 
         data = json.loads(raw.decode('utf-8'))
         if not isinstance(data, dict) or not isinstance(data.get('joints'), dict):
             return None
-        return (int(data['seq']), str(data.get('mode', 'hold')), bool(data.get('watchdog_ok', False)), data['joints'])
+        joints = {}
+        for name, j in data['joints'].items():
+            nums = {k: float(j.get(k, 0.0)) for k in ('v', 'c')}
+            nums['p'] = None if j.get('p') is None else float(j['p'])  # null = the motor is not answering
+            if j.get('cmd') is not None:
+                nums['cmd'] = float(j['cmd'])  # setpoint the BeagleBone is holding
+            if not all(v is None or math.isfinite(v) for v in nums.values()):
+                return None
+            joints[name] = {**j, **nums}
+        return (int(data['seq']), str(data.get('mode', 'hold')), bool(data.get('watchdog_ok', False)), joints)
     except Exception:
         return None

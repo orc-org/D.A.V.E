@@ -15,7 +15,11 @@
 
     const pubs = { preset: null, target: null, jog: null, joint: null, estop: null };
     const subs = { status: null, hwState: null, hwTelem: null };
-    let estopActive = false;
+    let estopActive = false;  // what the arm reports in /arm/status, never what this page last sent
+    let statusMs = 0;  // when that report came in
+    let estopSinceMs = 0;  // when it first reported the E-stop
+    const STATUS_FRESH_MS = 1000;  // /arm/status comes at 10 Hz; an older report can't be used to release the E-stop
+    const RELEASE_DELAY_MS = 1000;  // hammering the button must not stop and then release
     let currentQ = { shoulder_pitch: -1.396, elbow_pitch: 2.182, wrist_roll: 0.0, gripper: 0.0 };  // stowed default
     let targetXZ = { x: 0.95, z: 0.35 };  // draggable workspace target in base_link (m)
     let wsDragging = false;
@@ -30,7 +34,7 @@
     // gamepad arm-mode state (locks out wheel driving in app.js when active)
     window.armGamepadActive = false;
     let gpTimer = null;
-    let gpPrevBtns = {};  // tracks previous button states for edge-triggered presets/E-stop
+    let gpPrevBtns = null;  // previous button states for edge-triggered presets/E-stop, null = not read yet
     let gpWasMoving = false;  // sends one zero-twist when sticks return to deadzone
 
     const $ = (id) => document.getElementById(id);
@@ -72,11 +76,19 @@
         }));
     }
 
+    // stops the arm unless it just told us it is stopped already; only then the press releases it
     function toggleEstop() {
-        estopActive = !estopActive;
-        if (pubs.estop) pubs.estop.publish(new ROSLIB.Message({ data: estopActive }));
+        const now = Date.now();
+        const release = estopActive && now - statusMs < STATUS_FRESH_MS && now - estopSinceMs > RELEASE_DELAY_MS;
+        if (pubs.estop) pubs.estop.publish(new ROSLIB.Message({ data: !release }));
+    }
+
+    function showEstop(active) {
+        statusMs = Date.now();
+        if (active && !estopActive) estopSinceMs = statusMs;
+        estopActive = active;
         const estopBtn = $('btn-arm-estop');
-        if (estopBtn) estopBtn.textContent = estopActive ? 'CLEAR ARM E-STOP' : 'ARM E-STOP';
+        if (estopBtn) estopBtn.textContent = active ? 'CLEAR ARM E-STOP' : 'ARM E-STOP';
     }
 
     // --- live per-joint motor health strip (/arm/hw_telemetry) ---
@@ -99,14 +111,16 @@
             const temp = Number(j.temp ?? 0);
             const curr = Number(j.c ?? 0);
             const err = Number(j.err ?? 0);
-            const posTxt = name === 'gripper' ? `${(Number(j.p ?? 0) * 100).toFixed(1)} cm` : `${(Number(j.p ?? 0) * 180 / Math.PI).toFixed(1)}°`;
+            const offline = j.online === false;  // motor stopped answering, everything else is its last known value
+            const posTxt = j.p === null || j.p === undefined ? '--' : name === 'gripper' ? `${(Number(j.p ?? 0) * 100).toFixed(1)} cm` : `${(Number(j.p ?? 0) * 180 / Math.PI).toFixed(1)}°`;
             const tempColor = temp >= 70 ? '#ef4444' : (temp >= 55 ? '#f59e0b' : '#22c55e');
-            const errColor = err !== 0 ? '#ef4444' : '#22c55e';
+            const bad = offline || err !== 0;
+            const errColor = bad ? '#ef4444' : '#22c55e';
             const card = document.createElement('div');
             card.className = 'glass-panel';
-            card.style.cssText = `padding: 6px 10px; border-left: 3px solid ${err !== 0 ? '#ef4444' : tempColor}; display: flex; flex-direction: column; gap: 2px;`;
+            card.style.cssText = `padding: 6px 10px; border-left: 3px solid ${bad ? '#ef4444' : tempColor}; display: flex; flex-direction: column; gap: 2px;`;
             card.innerHTML =
-                `<div style="display:flex;justify-content:space-between;"><strong style="color:#e2e8f0;">${name}</strong><span style="color:${errColor};font-weight:bold;">${err !== 0 ? `ERR ${err}` : 'OK'}</span></div>` +
+                `<div style="display:flex;justify-content:space-between;"><strong style="color:#e2e8f0;">${name}</strong><span style="color:${errColor};font-weight:bold;">${offline ? 'NO REPLY' : (err !== 0 ? `ERR ${err}` : 'OK')}</span></div>` +
                 `<div style="display:flex;justify-content:space-between;color:#94a3b8;"><span>pos ${posTxt}</span><span>${curr.toFixed(1)} A</span><span style="color:${tempColor};">${temp.toFixed(0)}°C</span></div>`;
             grid.appendChild(card);
         }
@@ -119,6 +133,7 @@
         let gp = null;
         for (let i = 0; i < pads.length; i++) { if (pads[i] && pads[i].connected) { gp = pads[i]; break; } }
         if (!gp) {
+            gpPrevBtns = null;
             if (gpWasMoving) { publishJog(0, 0, 0, 0); gpWasMoving = false; }
             return;
         }
@@ -138,6 +153,8 @@
             gpWasMoving = false;
         }
         // edge-triggered buttons: A=ready, B=ground_pickup, Y=stowed, Start=E-stop toggle
+        // (a button that is already down when arm mode starts doesn't count as a press)
+        if (!gpPrevBtns) gpPrevBtns = gp.buttons.map((b) => Boolean(b && b.pressed));
         const edge = (idx) => {
             const pressed = Boolean(gp.buttons[idx] && gp.buttons[idx].pressed);
             const rising = pressed && !gpPrevBtns[idx];
@@ -368,7 +385,7 @@
             gpBtn.dataset.bound = '1';
             gpBtn.addEventListener('click', () => {
                 window.armGamepadActive = !window.armGamepadActive;
-                gpPrevBtns = {};
+                gpPrevBtns = null;
                 if (!window.armGamepadActive && gpWasMoving) { publishJog(0, 0, 0, 0); gpWasMoving = false; }
                 gpBtn.textContent = window.armGamepadActive ? 'GAMEPAD: ARM' : 'GAMEPAD: DRIVE';
                 gpBtn.className = window.armGamepadActive ? 'neon-btn-amber' : 'neon-btn-blue';
@@ -434,6 +451,7 @@
         subs.status.subscribe((msg) => {
             try {
                 const st = JSON.parse(msg.data);
+                showEstop(Boolean(st.estop));
                 const mode = String(st.mode || 'hold').toUpperCase();
                 setBadge('arm-mode-badge', mode, mode === 'TRACK' ? '#22c55e' : (mode === 'ESTOP' ? '#ef4444' : '#f59e0b'));
                 setBadge('arm-keepout-badge', st.keepout_hit ? `BLOCKED: ${st.keepout_hit.toUpperCase()}` : 'CLEAR', st.keepout_hit ? '#ef4444' : '#22c55e');
@@ -462,6 +480,8 @@
         if (gpTimer) { clearInterval(gpTimer); gpTimer = null; }
         for (const k of Object.keys(subs)) { if (subs[k]) { subs[k].unsubscribe(); subs[k] = null; } }
         for (const k of Object.keys(pubs)) pubs[k] = null;
+        showEstop(false);
+        statusMs = 0;
         setBadge('arm-mode-badge', 'OFFLINE', '#94a3b8');
         setBadge('arm-keepout-badge', '--', '#94a3b8');
         setBadge('arm-wd-badge', '--', '#94a3b8');

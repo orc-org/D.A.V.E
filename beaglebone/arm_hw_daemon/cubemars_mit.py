@@ -11,12 +11,12 @@ SET_ZERO_POSITION = bytes([0xFF] * 7 + [0xFE])
 
 @dataclass(frozen=True)
 class MitLimits:
-    """Scaling bounds matching CubeMars AK45-36 MIT-mode firmware tables."""
+    """Scaling bounds of the CubeMars AK45-36 (AK series manual V1.0.17, 5.3); arm_config.yaml mit_limits overrides them."""
     p_max: float = 12.5    # max position magnitude (rad)
-    v_max: float = 50.0    # max velocity magnitude (rad/s)
+    v_max: float = 6.0     # max velocity magnitude (rad/s)
     kp_max: float = 500.0  # max position stiffness (N*m/rad)
     kd_max: float = 5.0    # max velocity damping (N*m*s/rad)
-    t_max: float = 18.0    # max torque magnitude (N*m)
+    t_max: float = 34.0    # max torque magnitude (N*m)
 
 
 def _float_to_uint(val: float, v_min: float, v_max: float, bits: int) -> int:
