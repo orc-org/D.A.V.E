@@ -6,6 +6,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from rover_slam.arm_mask import ArmMask
 from rover_slam.slam_odom_bridge import quat_to_rot
 
 
@@ -382,6 +383,8 @@ def main(args=None):
         def __init__(self):
             super().__init__('traversability_node')
             for k, v in (
+                ('arm_frames', ['upper_arm_link', 'forearm_link', 'wrist_link', 'tool_tip_link']),
+                ('arm_mask_radius_m', 0.12), ('arm_tf_max_age_sec', 0.5),
                 ('cloud_topic', '/lidar/points'), ('imu_topic', '/lidar/imu'),
                 ('output_topic', '/terrain/traversability'),
                 ('odom_frame', 'odom'), ('base_frame', 'base_footprint'), ('publish_rate_hz', 4.0),
@@ -408,6 +411,8 @@ def main(args=None):
             self.tmap = ElevationTraversabilityMap(**{k: self.get_parameter(k).value for k in map_defaults})
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
+            self.arm_mask = ArmMask(
+                self.tf_buffer, *(self.get_parameter(k).value for k in ('arm_frames', 'arm_mask_radius_m', 'arm_tf_max_age_sec')))
             self.pending: deque = deque(maxlen=4)
             self.local_frame = self.get_parameter('local_frame').value
             self.realign_yaw = float(self.get_parameter('realign_yaw_deg').value)
@@ -498,6 +503,7 @@ def main(args=None):
                     continue
                 pts = read_xyz_from_pointcloud2(msg)
                 pts = pts[np.all(np.isfinite(pts), axis=1)] if pts.shape[0] > 0 else pts
+                pts = self.arm_mask.apply(pts, cframe, msg.header.stamp)
                 if pts.shape[0] == 0:
                     continue
                 t_c, r_c = cloud_tf
