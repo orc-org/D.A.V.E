@@ -37,6 +37,7 @@ traversability_node:
     #                         (0.08 m) after ignoring minor LiDAR noise => 100 (lethal)
     free_slope_deg: 5.0
     max_slope_deg: 22.0
+    slope_cost_exponent: 1.5  # >1 keeps gentle 5..10 deg slopes cheap while ramping 15..21 deg sharply
     max_step_m: 0.22
     max_roughness_m: 0.08
 
@@ -59,5 +60,5 @@ traversability_node:
     range_weight_half_m: 4.0
     tilt_rate_range_gain: 5.0
     # soft caution cost on unobserved tiles when a radial sector loses 2.1..4.5 m ground returns (blind crest)
-    dropoff_caution_cost: 75
+    dropoff_caution_cost: 85
     dropoff_confirm_scans: 3

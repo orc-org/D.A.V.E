@@ -7,7 +7,8 @@ bt_navigator:
     robot_base_frame: base_footprint
     odom_topic: /odom/slam
     bt_loop_duration: 20
-    default_server_timeout: 20
+    # 1000 ms avoids spurious recovery triggers when controller_server lags briefly under CPU load
+    default_server_timeout: 1000
 
 planner_server:
   ros__parameters:
@@ -22,8 +23,9 @@ planner_server:
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
-      # penalizes high slope costs (1..99) so the planner prefers gentle ridges over steep ramps
-      cost_travel_multiplier: 5.0
+      # strongly penalize steep slope costs (1..99) so the planner explores gentler flanks first
+      # while still keeping <= 22 deg ramps available as a fallback when no flatter route exists
+      cost_travel_multiplier: 12.0
       use_final_approach_orientation: false
       smoother:
         max_iterations: 500
@@ -44,7 +46,8 @@ controller_server:
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.30
-      movement_time_allowance: 15.0
+      # 5 s triggers BackUp promptly if safety_stop halts forward drive on a steep crest
+      movement_time_allowance: 5.0
     goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: true
@@ -108,9 +111,9 @@ global_costmap:
       robot_base_frame: base_footprint
       transform_tolerance: 0.5
       resolution: 0.30
-      # 0.29 m radius (< 0.30 m cell size) avoids 253-inscribed start deadlocks on slopes while
-      # inflation_radius: 0.90 still keeps planned paths well clear of walls and steep bluffs
-      robot_radius: 0.29
+      # 0.40 m radius (> 0.30 m tile size) seals 1-2 tile cracks between lethal pink slopes so
+      # SmacPlanner2D routes around cliffs; footprint_clearing_enabled prevents start deadlocks
+      robot_radius: 0.40
       track_unknown_space: true
       # must be at costmap root (not under static_layer) in Nav2 Humble to preserve 1..99 slope costs
       trinary_costmap: false
@@ -140,8 +143,8 @@ local_costmap:
       width: 12
       height: 12
       resolution: 0.30
-      # tighter local radius keeps a buffer inside global_costmap's 0.90 m inflation so hillside slip does not deadlock recovery
-      robot_radius: 0.28
+      # tighter local radius than global (0.40 m) gives Pure Pursuit margin inside planned paths
+      robot_radius: 0.32
       track_unknown_space: true
       trinary_costmap: false
       plugins: ["static_layer", "inflation_layer"]
@@ -153,5 +156,5 @@ local_costmap:
         footprint_clearing_enabled: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        inflation_radius: 0.35
+        inflation_radius: 0.45
         cost_scaling_factor: 5.0
