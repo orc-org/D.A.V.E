@@ -1,7 +1,7 @@
 import math
 import numpy as np
 
-from rover_slam.traversability_node import ElevationTraversabilityMap
+from rover_slam.traversability_node import ElevationTraversabilityMap, up_vector_tilt_rate
 
 
 def _sample_surface(x_range, y_range, z_fn, step=0.05):
@@ -103,9 +103,66 @@ def test_transient_glitch_heals_back_to_free():
 def test_non_rolling_global_map_retains_distant_obstacles():
     tmap = ElevationTraversabilityMap(cell_size_m=0.50, size_x_m=40.0, size_y_m=40.0, rolling=False)
     pole = np.array([[-15.0, 0.0, 0.0], [-15.0, 0.0, 0.5], [-15.0, 0.0, 1.0]])
-    tmap.update(pole, robot_xyz=(0.0, 0.0, 0.0))
+    # scan pole from 3 m away, then drive 30 m away: global map must keep origin fixed and remember pole
+    tmap.update(pole, robot_xyz=(-12.0, 0.0, 0.0))
     origin_initial = (tmap.origin_x, tmap.origin_y)
-    # drive 18 m away: persistent global map must keep origin fixed and remember pole at x=-15
     tmap.update(np.empty((0, 3)), robot_xyz=(18.0, 0.0, 0.0))
     assert (tmap.origin_x, tmap.origin_y) == origin_initial
     assert _cell_val(tmap, tmap.compute_occupancy(), -15.0, 0.0) == 100
+
+
+def test_range_gating_and_tilt_rate_shrinking():
+    # up-vector tilt rate ignores pure yaw and measures exact pitch/roll angular rate
+    u0 = np.array([0.0, 0.0, 1.0])
+    assert up_vector_tilt_rate(u0, u0, dt=0.1) == 0.0
+    u1 = np.array([math.sin(0.1), 0.0, math.cos(0.1)])
+    assert abs(up_vector_tilt_rate(u0, u1, dt=0.1) - 1.0) < 1e-6
+
+    tmap = ElevationTraversabilityMap(
+        cell_size_m=0.50, size_x_m=40.0, size_y_m=40.0,
+        max_range_m=12.0, min_dynamic_range_m=4.5, tilt_rate_range_gain=5.0,
+    )
+    assert tmap.effective_range(0.02) == 12.0  # within 0.05 rad/s noise deadband
+    assert tmap.effective_range(0.60) == 4.5   # clamped to min_dynamic_range_m on sharp bump
+
+    # points beyond max_range_m (15 m) are ignored even when smooth
+    far_pole = np.array([[15.0, 0.0, 0.0], [15.0, 0.0, 0.5], [15.0, 0.0, 1.0]])
+    tmap.update(far_pole, robot_xyz=(0.0, 0.0, 0.0), tilt_rate_rad_s=0.0)
+    assert _cell_val(tmap, tmap.compute_occupancy(), 15.0, 0.0) == -1
+
+    # while pitching rapidly (0.5 rad/s -> r_eff ~ 4.5 m), 8 m scan is dropped while 3 m scan is kept
+    mid_pole = np.array([[8.0, 0.0, 0.0], [8.0, 0.0, 0.5], [8.0, 0.0, 1.0]])
+    near_pole = np.array([[3.0, 0.0, 0.0], [3.0, 0.0, 0.5], [3.0, 0.0, 1.0]])
+    tmap.update(np.vstack([mid_pole, near_pole]), robot_xyz=(0.0, 0.0, 0.0), tilt_rate_rad_s=0.5)
+    grid = tmap.compute_occupancy()
+    assert _cell_val(tmap, grid, 8.0, 0.0) == -1
+    assert _cell_val(tmap, grid, 3.0, 0.0) == 100
+
+
+def test_unconfirmed_far_noisy_tile_stays_explorable_and_heals_when_closer():
+    tmap = ElevationTraversabilityMap(
+        cell_size_m=0.30, size_x_m=30.0, size_y_m=30.0,
+        max_range_m=12.0, confirm_range_m=7.0, range_weight_half_m=4.0,
+    )
+    # 20 noisy scans of a patch 10 m away (> confirm_range_m): accumulates weight, looks rough/lethal
+    noisy_hi = _sample_surface((9.4, 10.6), (-0.6, 0.6), lambda x, y: np.full_like(x, 0.25), step=0.15)
+    noisy_lo = _sample_surface((9.4, 10.6), (-0.6, 0.6), lambda x, y: np.full_like(x, -0.25), step=0.15)
+    for _ in range(10):
+        tmap.update(noisy_hi, robot_xyz=(0.0, 0.0, 0.0))
+        tmap.update(noisy_lo, robot_xyz=(0.0, 0.0, 0.0))
+    # must cap at 95 (high cost, still explorable) instead of 100 (hard lethal wall)
+    assert _cell_val(tmap, tmap.compute_occupancy(), 10.0, 0.0) == 95
+
+    # drive closer (x = 7.5 m -> 2.5 m away): crisp flat scans rapidly override old far noise -> free (0)
+    flat = _sample_surface((9.4, 10.6), (-0.6, 0.6), lambda x, y: np.zeros_like(x), step=0.10)
+    for _ in range(4):
+        tmap.update(flat, robot_xyz=(7.5, 0.0, 0.0))
+    assert _cell_val(tmap, tmap.compute_occupancy(), 10.0, 0.0) == 0
+
+    # conversely, a real obstacle at x = -10 m stays 95 from afar, then confirms to 100 within 7 m
+    real_pole = np.array([[-10.0, 0.0, 0.0], [-10.0, 0.0, 0.6], [-10.0, 0.0, 1.2]])
+    for _ in range(4):
+        tmap.update(real_pole, robot_xyz=(0.0, 0.0, 0.0))
+    assert _cell_val(tmap, tmap.compute_occupancy(), -10.0, 0.0) == 95
+    tmap.update(real_pole, robot_xyz=(-5.0, 0.0, 0.0))
+    assert _cell_val(tmap, tmap.compute_occupancy(), -10.0, 0.0) == 100

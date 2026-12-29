@@ -27,9 +27,10 @@ def test_nav2_params_contract():
         p = cfg[cmap_name][cmap_name]['ros__parameters']
         assert p['global_frame'] == frame
         assert p['robot_base_frame'] == 'base_footprint'
+        assert p['trinary_costmap'] is False
         assert p['static_layer']['map_topic'] == topic
-        assert p['static_layer']['trinary_costmap'] is False
         assert p['static_layer']['map_subscribe_transient_local'] is True
+        assert p['static_layer']['footprint_clearing_enabled'] is True
 
 
 def test_nav2_launch_remaps_cmd_vel_to_safety_stop():
