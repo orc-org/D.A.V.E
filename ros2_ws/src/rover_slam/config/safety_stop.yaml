@@ -5,7 +5,7 @@ safety_stop:
     cmd_in_topic: /cmd_vel_nav
     cmd_out_topic: /cmd_vel
     cloud_topic: /lidar/points
-    odom_topic: /odom
+    odom_topic: /odom/slam
     health_topic: /slam/health
     stop_topic: /safety/stop
     marker_topic: /safety/corridors

@@ -137,25 +137,41 @@ class ElevationTraversabilityMap:
         """Compute OccupancyGrid int8 values: -1 unknown, 0 free, 1-99 cost, 100 lethal."""
         valid = self.hits >= self.min_points
         z = self.z_mean
-        # internal cell vertical span catches walls, poles, and sheer ledges within one cell
-        cell_span = np.where(valid, self.z_max - self.z_min, 0.0)
-        is_wall = valid & (cell_span >= self.max_step_m)
+        # raw internal vertical span; only sheer walls (>= 1.5x max_step_m) are excluded from slope pairs
+        # so smooth 15-20 deg ramps with +-2 cm LiDAR noise are not misclassified as vertical walls
+        cell_span_raw = np.where(valid, self.z_max - self.z_min, 0.0)
+        is_wall = valid & (cell_span_raw >= 1.5 * self.max_step_m)
+
+        # edge-preserving 3x3 elevation smoothing for slope estimation: cuts single-cell +-2 cm LiDAR noise
+        # by ~3x on smooth hills without blurring across sharp curbs/walls (ignores neighbors >= max_step_m away)
+        smooth_m = valid & ~is_wall
+        z_pad = np.pad(z, 1, mode='edge')
+        m_pad = np.pad(smooth_m, 1, mode='constant')
+        z_acc, w_acc = np.zeros_like(z), np.zeros_like(z)
+        for dy in range(3):
+            for dx in range(3):
+                zn = z_pad[dy:dy + self.ny, dx:dx + self.nx]
+                ok = m_pad[dy:dy + self.ny, dx:dx + self.nx] & (np.abs(zn - z) < self.max_step_m)
+                z_acc += np.where(ok, zn, 0.0)
+                w_acc += ok.astype(np.float32)
+        z_smooth = np.where(w_acc > 0, z_acc / np.maximum(w_acc, 1.0), z)
 
         # local surface gradient along x and y using the nearest non-wall neighbor up to 4 cells
         # away (bridges sparse far-range LiDAR rings on hills without bleeding walls onto flat ground)
-        def _axis_grad_and_step(arr_z: np.ndarray, arr_v: np.ndarray, axis: int):
+        def _axis_grad_and_step(arr_z: np.ndarray, raw_z: np.ndarray, arr_v: np.ndarray, axis: int):
             g, has_g, step = np.zeros_like(arr_z), np.zeros_like(arr_v), np.zeros_like(arr_z)
             smooth = arr_v & ~is_wall
-            for k in range(1, 5): 
+            for k in range(1, 5):
                 dist = k * self.cs
                 sl_a = (slice(None), slice(None, -k)) if axis == 1 else (slice(None, -k), slice(None)) # pair every tile with another tile exactly k tiles away
                 sl_b = (slice(None), slice(k, None)) if axis == 1 else (slice(k, None), slice(None))
                 dz_p = arr_z[sl_b] - arr_z[sl_a] # change in height from a to b
-                # 1-cell vertical step flags the higher cell (wall/curb or cliff lip), keeping flat floor clean
+                # 1-cell vertical step uses unsmoothed z so curbs, walls, and cliff lips stay sharp
                 if k == 1:
+                    dz_raw = raw_z[sl_b] - raw_z[sl_a]
                     pair_all = arr_v[sl_a] & arr_v[sl_b]
-                    sa = np.zeros_like(arr_z); sa[sl_a] = np.where(pair_all & (dz_p < 0), -dz_p, 0.0)
-                    sb = np.zeros_like(arr_z); sb[sl_b] = np.where(pair_all & (dz_p > 0), dz_p, 0.0)
+                    sa = np.zeros_like(arr_z); sa[sl_a] = np.where(pair_all & (dz_raw < 0), -dz_raw, 0.0)
+                    sb = np.zeros_like(arr_z); sb[sl_b] = np.where(pair_all & (dz_raw > 0), dz_raw, 0.0)
                     step = np.maximum(sa, sb)
                 # ignore wall cells and sheer steps when estimating smooth ground slope
                 pair = smooth[sl_a] & smooth[sl_b] & (np.abs(dz_p) < (self.max_step_m if k == 1 else np.inf))
@@ -172,14 +188,17 @@ class ElevationTraversabilityMap:
                 has_g |= (vp | vm)
             return g, has_g, step
 
-        gx, has_gx, step_x = _axis_grad_and_step(z, valid, axis=1)
-        gy, has_gy, step_y = _axis_grad_and_step(z, valid, axis=0)
-        slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+        gx, has_gx, step_x = _axis_grad_and_step(z_smooth, z, valid, axis=1)
+        gy, has_gy, step_y = _axis_grad_and_step(z_smooth, z, valid, axis=0)
+        grad_mag = np.hypot(gx, gy)
+        slope_deg = np.degrees(np.arctan(grad_mag))
         max_dz = np.maximum(step_x, step_y)
+        # subtract expected smooth-ramp rise across the tile diagonal before step-height check
+        cell_span = np.maximum(0.0, cell_span_raw - self.cs * 1.414 * grad_mag)
 
         # height roughness residual (subtract expected smooth-slope variance across one cell)
         raw_var = np.maximum(0.0, self.z_sq_mean - z * z)
-        slope_var = ((self.cs * np.hypot(gx, gy)) ** 2) / 12.0
+        slope_var = ((self.cs * grad_mag) ** 2) / 12.0
         roughness = np.sqrt(np.maximum(0.0, raw_var - slope_var))
 
         slope_cost = 99.0 * np.clip(
