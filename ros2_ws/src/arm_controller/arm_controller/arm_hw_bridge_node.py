@@ -1,18 +1,19 @@
-"""Hardware bridge for the robotic arm: mock_sim actuator model or BeagleBone AI-64 UDP link."""
+"""Hardware bridge for the robotic arm: mock_sim, Ignition Gazebo, or BeagleBone AI-64 UDP link."""
 
 import json
 import math
 import socket
 import time
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Float64, String
 from arm_controller.arm_config import ArmConfig, load_arm_config
 from arm_controller.arm_udp_protocol import VALID_MODES, decode_state_packet, encode_cmd_packet
 
 WHEELS = ('front_left_wheel_joint', 'front_right_wheel_joint', 'rear_left_wheel_joint', 'rear_right_wheel_joint')
+FINGERS = (('left_finger_joint', 0.5), ('right_finger_joint', -0.5))  # symmetric gripper mimic multipliers
 
 
 class MockArmBackend:
@@ -99,15 +100,90 @@ class UdpArmBackend:
         self._sock.close()
 
 
-class ArmHwBridgeNode(Node):
-    """Bridges /arm/joint_cmd to mock_sim or BeagleBone UDP and publishes /joint_states + /arm/hw_state."""
+class GazeboArmBackend:
+    """Ignition Gazebo backend: reads live /joint_states and publishes /arm/<joint>/cmd_pos targets."""
 
-    def __init__(self):
-        super().__init__('arm_hw_bridge')
+    def __init__(
+        self, cfg: ArmConfig, cmd_pubs: Dict[str, Callable[[float], None]],
+        link_timeout_s: Optional[float] = None, initial_preset: str = '',
+    ):
+        self.cfg, self._cmd_pubs = cfg, dict(cmd_pubs)
+        self._joint_names = {j.name for j in cfg.joints}
+        self._link_timeout_s = max(0.2, float(cfg.feedback_timeout_s if link_timeout_s is None else link_timeout_s))
+        self._last_rx_s: float = -math.inf  # monotonic timestamp of newest finite arm /joint_states message
+        self.pos = {j.name: math.nan for j in cfg.joints}  # NaN until Gazebo reports each joint's real pose
+        init_q = cfg.presets.get(initial_preset, {}) if initial_preset else {}
+        # match Gazebo's JointPositionController <initial_position> when provided; otherwise seed from first reading
+        self.setpoint = {j.name: float(init_q.get(j.name, math.nan)) for j in cfg.joints}
+        self.vel, self.effort = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
+        self._last_tff = {j.name: 0.0 for j in cfg.joints}  # retained gravity torque across holds/outages
+        # match rover_arm.xacro's JointPositionController p_gain so t_ff/p_gain cancels gravity droop exactly
+        self._p_gain = {j.name: float(j.driver.get('sim_kp', j.driver.get('kp', 0.0))) for j in cfg.joints}
+        self.mode, self.watchdog_ok = 'no_link', False
+
+    @property
+    def link_ok(self) -> bool:
+        """True while Gazebo /joint_states is fresh and every configured arm joint has reported."""
+        return (time.monotonic() - self._last_rx_s) <= self._link_timeout_s and all(map(math.isfinite, self.pos.values()))
+
+    def update_joint_state(self, msg: JointState, now_s: Optional[float] = None) -> None:
+        """Ingest simulated arm joint angles/velocities/efforts from Ignition Gazebo /joint_states."""
+        seen = False
+        for i, name in enumerate(msg.name):
+            if name not in self._joint_names or i >= len(msg.position):
+                continue
+            p = float(msg.position[i])
+            if not math.isfinite(p):
+                continue
+            self.pos[name] = p
+            if not math.isfinite(self.setpoint[name]):
+                self.setpoint[name] = p  # seed initial hold setpoint from live Gazebo pose
+            if i < len(msg.velocity) and math.isfinite(msg.velocity[i]):
+                self.vel[name] = float(msg.velocity[i])
+            if i < len(msg.effort) and math.isfinite(msg.effort[i]):
+                self.effort[name] = float(msg.effort[i])
+            seen = True
+        if seen:
+            self._last_rx_s = time.monotonic() if now_s is None else float(now_s)
+
+    def step(self, q_des: Dict[str, float], v_des: Dict[str, float], t_ff: Dict[str, float], mode: str, dt: float, cmd_fresh: bool, ts_ms: int = 0) -> Dict[str, Dict[str, float]]:
+        if not self.link_ok:
+            self.mode, self.watchdog_ok = 'no_link', False
+            return {j.name: {'p': None if not math.isfinite(self.pos[j.name]) else round(self.pos[j.name], 5), 'v': 0.0, 'c': 0.0, 'temp': 30.0, 'err': 0, 'online': False} for j in self.cfg.joints}
+        self.watchdog_ok, self.mode = bool(cmd_fresh), (mode if cmd_fresh else 'hold')
+        active, telem = (cmd_fresh and mode == 'track'), {}
+        for j in self.cfg.joints:
+            if active and j.name in q_des and math.isfinite(q_des[j.name]):
+                self.setpoint[j.name] = max(j.min_pos, min(j.max_pos, float(q_des[j.name])))
+            elif not math.isfinite(self.setpoint[j.name]):
+                self.setpoint[j.name] = self.pos[j.name]
+            if j.name in t_ff and math.isfinite(t_ff[j.name]):
+                self._last_tff[j.name] = max(-j.max_torque_nm, min(j.max_torque_nm, float(t_ff[j.name])))
+            # algebraically inject MIT gravity feedforward into Gazebo's position controller: P*(q + t_ff/P - pos) = P*(q - pos) + t_ff
+            pg = self._p_gain.get(j.name, 0.0)
+            ff_bias = (self._last_tff[j.name] / pg) if pg > 1e-3 else 0.0
+            if j.name in self._cmd_pubs:
+                self._cmd_pubs[j.name](self.setpoint[j.name] + ff_bias)
+            if j.name == 'gripper':
+                for fname, mult in FINGERS:
+                    if fname in self._cmd_pubs:
+                        self._cmd_pubs[fname](mult * self.setpoint[j.name])
+            telem[j.name] = {'p': round(self.pos[j.name], 5), 'v': round(self.vel[j.name], 4), 'c': round(abs(self.effort[j.name]) * 0.25, 3), 'temp': 30.0, 'err': 0, 'online': True}
+        return telem
+
+    def close(self) -> None:
+        pass
+
+
+class ArmHwBridgeNode(Node):
+    """Bridges /arm/joint_cmd to mock_sim, Gazebo, or BeagleBone UDP and publishes /arm/hw_state."""
+
+    def __init__(self, **kwargs):
+        super().__init__('arm_hw_bridge', **kwargs)
         self.declare_parameter('arm_config_path', '')
-        self.declare_parameter('backend', 'mock_sim')  # 'mock_sim' or 'udp'
+        self.declare_parameter('backend', 'mock_sim')  # 'mock_sim', 'gazebo', or 'udp'
         self.declare_parameter('bb_host', '')  # optional override for arm_config.yaml network.bb_host
-        self.declare_parameter('initial_preset', 'stowed')
+        self.declare_parameter('initial_preset', '')  # 'stowed' default for mock_sim; empty for gazebo so restarts hold live pose
         self.declare_parameter('publish_wheel_zeros', False)  # true for standalone RViz without Gazebo
         self.declare_parameter('rate_hz', 50.0)
         cfg = load_arm_config(str(self.get_parameter('arm_config_path').value).strip() or None)
@@ -115,12 +191,22 @@ class ArmHwBridgeNode(Node):
         self._watchdog_s = float(cfg.network.get('watchdog_timeout_ms', 200)) * 1e-3
         self._rate_hz = max(10.0, float(self.get_parameter('rate_hz').value))
         self._pub_wheels = bool(self.get_parameter('publish_wheel_zeros').value)
+        self._pub_joint_states = self._backend_name != 'gazebo'  # Gazebo's ros_gz_bridge owns /joint_states
         bb_host = str(self.get_parameter('bb_host').value).strip() or None
-        self._backend = UdpArmBackend(cfg, host=bb_host) if self._backend_name == 'udp' else MockArmBackend(cfg, str(self.get_parameter('initial_preset').value))
+        if self._backend_name == 'udp':
+            self._backend = UdpArmBackend(cfg, host=bb_host)
+        elif self._backend_name == 'gazebo':
+            gz_names = [j.name for j in cfg.joints] + ([f for f, _ in FINGERS] if any(j.name == 'gripper' for j in cfg.joints) else [])
+            self._gz_pubs = {n: self.create_publisher(Float64, f'/arm/{n}/cmd_pos', 10) for n in gz_names}
+            cmd_cbs = {n: (lambda v, pub=p: pub.publish(Float64(data=float(v)))) for n, p in self._gz_pubs.items()}
+            self._backend = GazeboArmBackend(cfg, cmd_cbs, link_timeout_s=cfg.feedback_timeout_s, initial_preset=str(self.get_parameter('initial_preset').value).strip())
+            self.create_subscription(JointState, '/joint_states', self._backend.update_joint_state, 10)
+        else:
+            self._backend = MockArmBackend(cfg, str(self.get_parameter('initial_preset').value).strip() or 'stowed')
         self._last_cmd_q = dict(self._backend.pos)
         self._last_cmd_v, self._last_cmd_tff = {}, {}
         self._last_cmd_mode, self._last_cmd_s, self._tick = 'hold', -1e9, 0  # latest /arm/joint_cmd tracking
-        self._js_pub = self.create_publisher(JointState, '/joint_states', 10)
+        self._js_pub = self.create_publisher(JointState, '/joint_states', 10) if self._pub_joint_states else None
         self._hw_pub = self.create_publisher(JointState, '/arm/hw_state', 10)
         self._setpoint_pub = self.create_publisher(JointState, '/arm/hw_setpoint', 10)
         self._tel_pub = self.create_publisher(String, '/arm/hw_telemetry', 10)
@@ -157,16 +243,17 @@ class ArmHwBridgeNode(Node):
         held.header.stamp = stamp  # same stamp as hw_state, so arm_coordinator can pair them
         self._setpoint_pub.publish(held)
         self._hw_pub.publish(hw)
-        # publish /joint_states with symmetric mimic fingers (and optional zero wheels for standalone RViz)
-        js = JointState()
-        js.header.stamp = stamp
-        js.name = (list(WHEELS) if self._pub_wheels else []) + list(arm_names)
-        js.position = ([0.0] * len(WHEELS) if self._pub_wheels else []) + list(hw.position)
-        if 'gripper' in self._backend.pos:
-            gr = self._backend.pos['gripper']
-            js.name.extend(['left_finger_joint', 'right_finger_joint'])
-            js.position.extend([0.5 * gr, -0.5 * gr])
-        self._js_pub.publish(js)
+        # publish /joint_states with symmetric mimic fingers (skipped in Gazebo mode where ros_gz_bridge owns it)
+        if self._js_pub is not None:
+            js = JointState()
+            js.header.stamp = stamp
+            js.name = (list(WHEELS) if self._pub_wheels else []) + list(arm_names)
+            js.position = ([0.0] * len(WHEELS) if self._pub_wheels else []) + list(hw.position)
+            if 'gripper' in self._backend.pos:
+                gr = self._backend.pos['gripper']
+                js.name.extend(['left_finger_joint', 'right_finger_joint'])
+                js.position.extend([0.5 * gr, -0.5 * gr])
+            self._js_pub.publish(js)
 
     def destroy_node(self):
         self._backend.close()

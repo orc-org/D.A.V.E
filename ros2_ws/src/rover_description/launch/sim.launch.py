@@ -96,6 +96,13 @@ def generate_launch_description():
         if pub_odom_tf:
             bridge_args.append('/tf@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V')
         bridge_remaps = [(gt_topic, '/sim/ground_truth_poses')]
+        if en_arm:
+            with open(os.path.join(pkg_rover_description, 'config', 'arm_config.yaml'), encoding='utf-8') as f:
+                arm_joints = [str(j['name']) for j in yaml.safe_load(f).get('joints', [])]
+            if 'gripper' in arm_joints:
+                arm_joints.extend(['left_finger_joint', 'right_finger_joint'])
+            # bridge ROS 2 Float64 joint setpoints -> Ignition Gazebo JointPositionController Double topics
+            bridge_args.extend(f'/arm/{n}/cmd_pos@std_msgs/msg/Float64]ignition.msgs.Double' for n in arm_joints)
         if en_lidar:
             bridge_args.append('/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked')
         if en_imu:
@@ -147,6 +154,23 @@ def generate_launch_description():
                 remappings=[('/camera/camera_info', '/camera/depth/camera_info')],
                 output='screen',
             ))
+        if en_arm:
+            actions.extend([
+                Node(
+                    package='arm_controller',
+                    executable='arm_coordinator',
+                    name='arm_coordinator',
+                    output='screen',
+                    parameters=[{'use_sim_time': sim_time}],
+                ),
+                Node(
+                    package='arm_controller',
+                    executable='arm_hw_bridge',
+                    name='arm_hw_bridge',
+                    output='screen',
+                    parameters=[{'use_sim_time': sim_time, 'backend': 'gazebo', 'initial_preset': 'stowed'}],
+                ),
+            ])
         return actions
 
     # rviz2 visualization
