@@ -24,7 +24,6 @@ setup(
         'console_scripts': [
             'slam_odom_bridge = rover_slam.slam_odom_bridge:main',
             'traversability_node = rover_slam.traversability_node:main',
-            'safety_stop = rover_slam.safety_stop:main',
         ],
     },
 )
