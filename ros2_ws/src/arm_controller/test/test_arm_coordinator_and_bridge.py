@@ -440,10 +440,12 @@ def test_bridge_gazebo_backend_does_not_republish_joint_states(ros):
         assert node._js_pub is None and isinstance(node._backend, GazeboArmBackend)
         node._on_timer()
         assert not hw and not held  # silent until Gazebo publishes real arm joint states
-        stowed = node._cfg.presets['stowed']
-        node._backend.update_joint_state(JointState(name=list(stowed), position=[stowed[n] for n in stowed]))
+        ready = node._cfg.presets['ready']
+        node._backend.update_joint_state(JointState(name=list(ready), position=[ready[n] for n in ready]))
         node._on_timer()
         assert len(hw) == 1 and len(held) == 1 and held[-1].header.stamp == hw[-1].header.stamp
         assert hw[-1].header.frame_id == 'hold'
+        # default gazebo initial_preset='' holds the live pose on restart instead of swinging back to stowed
+        assert math.isclose(held[-1].position[0], ready[held[-1].name[0]], abs_tol=1e-4)
     finally:
         node.destroy_node()

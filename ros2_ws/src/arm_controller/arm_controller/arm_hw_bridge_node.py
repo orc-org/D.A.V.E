@@ -183,7 +183,7 @@ class ArmHwBridgeNode(Node):
         self.declare_parameter('arm_config_path', '')
         self.declare_parameter('backend', 'mock_sim')  # 'mock_sim', 'gazebo', or 'udp'
         self.declare_parameter('bb_host', '')  # optional override for arm_config.yaml network.bb_host
-        self.declare_parameter('initial_preset', 'stowed')
+        self.declare_parameter('initial_preset', '')  # 'stowed' default for mock_sim; empty for gazebo so restarts hold live pose
         self.declare_parameter('publish_wheel_zeros', False)  # true for standalone RViz without Gazebo
         self.declare_parameter('rate_hz', 50.0)
         cfg = load_arm_config(str(self.get_parameter('arm_config_path').value).strip() or None)
@@ -199,10 +199,10 @@ class ArmHwBridgeNode(Node):
             gz_names = [j.name for j in cfg.joints] + ([f for f, _ in FINGERS] if any(j.name == 'gripper' for j in cfg.joints) else [])
             self._gz_pubs = {n: self.create_publisher(Float64, f'/arm/{n}/cmd_pos', 10) for n in gz_names}
             cmd_cbs = {n: (lambda v, pub=p: pub.publish(Float64(data=float(v)))) for n, p in self._gz_pubs.items()}
-            self._backend = GazeboArmBackend(cfg, cmd_cbs, link_timeout_s=cfg.feedback_timeout_s, initial_preset=str(self.get_parameter('initial_preset').value))
+            self._backend = GazeboArmBackend(cfg, cmd_cbs, link_timeout_s=cfg.feedback_timeout_s, initial_preset=str(self.get_parameter('initial_preset').value).strip())
             self.create_subscription(JointState, '/joint_states', self._backend.update_joint_state, 10)
         else:
-            self._backend = MockArmBackend(cfg, str(self.get_parameter('initial_preset').value))
+            self._backend = MockArmBackend(cfg, str(self.get_parameter('initial_preset').value).strip() or 'stowed')
         self._last_cmd_q = dict(self._backend.pos)
         self._last_cmd_v, self._last_cmd_tff = {}, {}
         self._last_cmd_mode, self._last_cmd_s, self._tick = 'hold', -1e9, 0  # latest /arm/joint_cmd tracking

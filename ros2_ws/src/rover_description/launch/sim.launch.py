@@ -165,7 +165,7 @@ def generate_launch_description():
                     executable='arm_hw_bridge',
                     name='arm_hw_bridge',
                     output='screen',
-                    parameters=[{'use_sim_time': sim_time, 'backend': 'gazebo'}],
+                    parameters=[{'use_sim_time': sim_time, 'backend': 'gazebo', 'initial_preset': 'stowed'}],
                 ),
             ])
         return actions
