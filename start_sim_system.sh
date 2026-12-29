@@ -57,8 +57,9 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     [[ " $req " == *" lidar "* ]] && en_lidar="true" || en_lidar="$(ask_yn "enable 3D LiDAR?" "true")"
     [[ " $req " == *" imu "* ]]   && en_imu="true"   || en_imu="$(ask_yn "enable LiDAR IMU?" "true")"
     [[ " $req " == *" camera "* ]] && en_cam="true"  || en_cam="$(ask_yn "enable RGB-D camera?" "false")"
+    en_arm="$(ask_yn "enable robotic arm?" "false")"
 
-    LAUNCH_ARGS=("world:=$world_val" "enable_lidar:=$en_lidar" "enable_imu:=$en_imu" "enable_camera:=$en_cam")
+    LAUNCH_ARGS=("world:=$world_val" "enable_lidar:=$en_lidar" "enable_imu:=$en_imu" "enable_camera:=$en_cam" "enable_arm:=$en_arm")
 else
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -99,6 +100,8 @@ pkill -f "sim_drive_bridge" 2>/dev/null
 pkill -f "sim_sensor_bridge" 2>/dev/null
 pkill -f "drive_node" 2>/dev/null
 pkill -f "motion_coordinator" 2>/dev/null
+pkill -f "arm_coordinator" 2>/dev/null
+pkill -f "arm_hw_bridge" 2>/dev/null
 pkill -f "vesc_can_driver_node" 2>/dev/null
 pkill -f "ekf_node" 2>/dev/null
 pkill -f "NAVnode" 2>/dev/null
@@ -193,6 +196,8 @@ cleanup() {
     pkill -f "sim_sensor_bridge" 2>/dev/null
     pkill -f "drive_node" 2>/dev/null
     pkill -f "motion_coordinator" 2>/dev/null
+    pkill -f "arm_coordinator" 2>/dev/null
+    pkill -f "arm_hw_bridge" 2>/dev/null
     pkill -f "vesc_can_driver_node" 2>/dev/null
     pkill -f "ekf_node" 2>/dev/null
     pkill -f "NAVnode" 2>/dev/null

@@ -10,7 +10,7 @@ import rclpy
 from sensor_msgs.msg import JointState
 from arm_controller.arm_config import KeepoutBox, load_arm_config
 from arm_controller.arm_coordinator_node import ArmCoordinatorNode, ArmMotionPlanner
-from arm_controller.arm_hw_bridge_node import ArmHwBridgeNode, MockArmBackend, UdpArmBackend
+from arm_controller.arm_hw_bridge_node import ArmHwBridgeNode, GazeboArmBackend, MockArmBackend, UdpArmBackend
 from arm_controller.arm_udp_protocol import decode_cmd_packet, decode_state_packet, encode_cmd_packet, encode_state_packet
 
 
@@ -383,5 +383,66 @@ def test_bridge_ignores_bad_commands(ros):
         node._on_cmd(good)
         assert node._last_cmd_mode == 'hold'
         node._on_timer()
+    finally:
+        node.destroy_node()
+
+
+def test_gazebo_backend_gates_feedback_tracks_fingers_and_holds_setpoint():
+    cfg = load_arm_config()
+    sent: dict = {}
+    names = [j.name for j in cfg.joints] + ['left_finger_joint', 'right_finger_joint']
+    be = GazeboArmBackend(cfg, {n: (lambda v, k=n: sent.__setitem__(k, v)) for n in names}, link_timeout_s=0.2)
+
+    # no /joint_states yet -> stays offline, publishes nothing, emits JSON-safe telemetry
+    telem = be.step(cfg.presets['ready'], {}, {}, 'track', 0.02, cmd_fresh=True)
+    assert not be.link_ok and be.mode == 'no_link' and sent == {}
+    json.dumps(telem, allow_nan=False)
+
+    # wheel-only or partial arm /joint_states must not mark link_ok
+    be.update_joint_state(JointState(name=['front_left_wheel_joint'], position=[1.0]))
+    assert not be.link_ok
+    be.update_joint_state(JointState(name=['shoulder_pitch'], position=[-1.0]))
+    assert not be.link_ok
+
+    # full arm /joint_states marks link_ok and seeds hold setpoint from Gazebo pose
+    stowed = cfg.presets['stowed']
+    be.update_joint_state(JointState(name=list(stowed), position=[stowed[n] for n in stowed]))
+    assert be.link_ok
+
+    # track publishes clamped targets plus symmetric +-0.5 parallel finger positions
+    ready = cfg.presets['ready']
+    telem = be.step(ready, {}, {}, 'track', 0.02, cmd_fresh=True)
+    assert be.mode == 'track' and be.watchdog_ok and telem['shoulder_pitch']['online'] is True
+    assert math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'])
+    assert math.isclose(sent['left_finger_joint'], 0.5 * ready['gripper'])
+    assert math.isclose(sent['right_finger_joint'], -0.5 * ready['gripper'])
+
+    # estop and stale watchdog freeze setpoint instead of chasing measured sag
+    be.update_joint_state(JointState(name=list(ready), position=[ready[n] - 0.05 for n in ready]))
+    be.step(stowed, {}, {}, 'estop', 0.02, cmd_fresh=True)
+    assert be.mode == 'estop' and math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'])
+    be.step(stowed, {}, {}, 'track', 0.02, cmd_fresh=False)
+    assert be.mode == 'hold' and not be.watchdog_ok and math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'])
+
+    # stale /joint_states drops link_ok back to no_link
+    time.sleep(0.25)
+    be.step(ready, {}, {}, 'track', 0.02, cmd_fresh=True)
+    assert not be.link_ok and be.mode == 'no_link'
+
+
+def test_bridge_gazebo_backend_does_not_republish_joint_states(ros):
+    from rclpy.parameter import Parameter
+    node = ArmHwBridgeNode(parameter_overrides=[Parameter('backend', value='gazebo')])
+    hw, held = [], []
+    node._hw_pub.publish, node._setpoint_pub.publish = hw.append, held.append
+    try:
+        assert node._js_pub is None and isinstance(node._backend, GazeboArmBackend)
+        node._on_timer()
+        assert not hw and not held  # silent until Gazebo publishes real arm joint states
+        stowed = node._cfg.presets['stowed']
+        node._backend.update_joint_state(JointState(name=list(stowed), position=[stowed[n] for n in stowed]))
+        node._on_timer()
+        assert len(hw) == 1 and len(held) == 1 and held[-1].header.stamp == hw[-1].header.stamp
+        assert hw[-1].header.frame_id == 'hold'
     finally:
         node.destroy_node()
