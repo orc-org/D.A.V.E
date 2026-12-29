@@ -120,10 +120,10 @@ def test_cape_watchdog_heartbeat_disarm_and_pca9685_servo():
         daemon.step(now_s=t, dt=0.005)
         assert daemon.hw_armed is False and daemon.mode == 'hold'
 
-        # software E-stop pulls P8.16 low and must keep reporting 'estop' even after ARMED_MON drops low
+        # software E-stop freezes in software without tripping P8.16 SW_DISARM# (recoverable remotely); keeps 'estop' if disarmed
         daemon._rx_mode, daemon._last_rx_s = 'estop', t + 0.005
         daemon.step(now_s=t + 0.005, dt=0.005)
-        assert daemon.cape.disarm_n == 0 and daemon.hw_armed is False and daemon.mode == 'estop'
+        assert daemon.cape.disarm_n == 1 and daemon.hw_armed is False and daemon.mode == 'estop'
 
         # real-hardware CapeSafetyIO without bound GPIO must fail closed (hw_armed=False); --no-cape mocks cape I/O
         real_cape = CapeSafetyIO(mock=False)
@@ -466,3 +466,15 @@ def test_estop_clears_a_fault_once_the_motor_is_fine():
         assert not daemon.fault_latched and daemon.mode == 'estop'
     finally:
         daemon.close()
+
+
+def test_bench_zero_clears_stiffness_and_sends_zero_target():
+    import bench_check
+    from cubemars_mit import ENTER_MOTOR_MODE, SET_ZERO_POSITION, unpack_mit_command
+    lim, sent, bus = MitLimits(), [], MockCanBus(initial_positions={1: 0.25})
+    orig = bus.send; bus.send = lambda cid, data: (sent.append((cid, data)), orig(cid, data))[1]
+    bus.send(1, ENTER_MOTOR_MODE); sent.clear()
+    rep = bench_check.zero_bench_motor(bus, 1, 5.0, 0.5, lim)
+    assert len(sent) == 3 and sent[1][1] == SET_ZERO_POSITION and unpack_mit_command(sent[0][1], lim)[2:4] == (0.0, 0.0)
+    p2, _, kp2, kd2, _ = unpack_mit_command(sent[2][1], lim)
+    assert abs(p2) < 1e-2 and abs(kp2 - 5.0) < 0.2 and abs(kd2 - 0.5) < 0.05 and rep is not None and abs(rep[1]) < 1e-2

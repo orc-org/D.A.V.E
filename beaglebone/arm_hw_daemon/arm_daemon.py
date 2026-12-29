@@ -218,9 +218,9 @@ class ArmHardwareDaemon:
                     self.cmd_pos[s.name] = self.measured[s.name]['p']
             self._faulted.clear()
         self.watchdog_ok = (now_s - self._last_rx_s) <= self.watchdog_s
-        self.hw_armed = self.cape.tick(now_s, sw_disarm=self.fault_latched or self._rx_mode == 'estop')
+        self.hw_armed = self.cape.tick(now_s, sw_disarm=False)  # keep U22 latched on software E-stop/faults so runs recover remotely
         note = 'motor fault' if self.fault_latched else (f'no answer from {", ".join(offline)}' if offline else ('' if self.watchdog_ok else 'no Jetson'))
-        if not note and not self.hw_armed and self._rx_mode != 'estop':  # an E-stop disarms the cape too, but stays 'estop'
+        if not note and not self.hw_armed and self._rx_mode != 'estop':  # keep reporting 'estop' even if cape is not armed yet
             note = 'cape not armed'
         was_tracking, self.mode = self.mode == 'track', 'hold' if note else self._rx_mode
         if note != self._last_note:

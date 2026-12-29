@@ -40,6 +40,13 @@ def run_bench_step(bus, can_id: int, target_rad: float, kp: float, kd: float, li
     return _send_and_read(bus, can_id, pack_mit_command(target_rad, 0.0, kp, kd, 0.0, lim), lim)
 
 
+def zero_bench_motor(bus, can_id: int, kp: float, kd: float, lim: MitLimits):
+    """Drop stiffness, zero encoder, then command 0.0 rad so the motor cannot swing to an old target."""
+    _send_and_read(bus, can_id, pack_mit_command(0.0, 0.0, 0.0, 0.0, 0.0, lim), lim)
+    _send_and_read(bus, can_id, SET_ZERO_POSITION, lim)
+    return run_bench_step(bus, can_id, 0.0, kp, kd, lim)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description='Single-motor CubeMars AK45-36 bench verification tool')
     ap.add_argument('--can-id', type=int, default=1, help='Target CubeMars CAN ID (default: 1)')
@@ -78,9 +85,9 @@ def main() -> None:
             if line in ('q', 'quit', 'exit'):
                 break
             if line == 'zero':
-                _send_and_read(bus, args.can_id, SET_ZERO_POSITION, lim)
+                rep = zero_bench_motor(bus, args.can_id, kp, args.kd, lim)
                 cur_rad = 0.0
-                print('zeroed encoder position (SET_ZERO_POSITION)')
+                print(f'zeroed encoder position (SET_ZERO_POSITION) -> reply={rep}')
             elif line.startswith('jog'):
                 try:
                     raw_deg = float(line.split()[1])
