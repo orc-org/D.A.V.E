@@ -202,8 +202,12 @@
       <joint_name>left_finger_joint</joint_name>
       <joint_name>right_finger_joint</joint_name>
     </plugin>
-    <xacro:arm_gz_pos_ctrl jname="shoulder_pitch" init_pos="${arm_stowed['shoulder_pitch']*d2r}" p_gain="400.0" d_gain="30.0"/>
-    <xacro:arm_gz_pos_ctrl jname="elbow_pitch"    init_pos="${arm_stowed['elbow_pitch']*d2r}"    p_gain="250.0" d_gain="18.0"/>
+    <xacro:arm_gz_pos_ctrl jname="shoulder_pitch" init_pos="${arm_stowed['shoulder_pitch']*d2r}"
+                           p_gain="${j_sh['driver'].get('sim_kp', j_sh['driver']['kp'])}"
+                           d_gain="${j_sh['driver'].get('sim_kd', j_sh['driver']['kd'])}"/>
+    <xacro:arm_gz_pos_ctrl jname="elbow_pitch"    init_pos="${arm_stowed['elbow_pitch']*d2r}"
+                           p_gain="${j_el['driver'].get('sim_kp', j_el['driver']['kp'])}"
+                           d_gain="${j_el['driver'].get('sim_kd', j_el['driver']['kd'])}"/>
     <xacro:arm_gz_pos_ctrl jname="wrist_roll"     init_pos="${arm_stowed['wrist_roll']*d2r}"     p_gain="15.0" d_gain="1.5"/>
     <xacro:arm_gz_pos_ctrl jname="gripper"        init_pos="${arm_stowed['gripper']}"            p_gain="20.0" d_gain="2.0"/>
     <!-- explicit finger controllers so parallel fingers track gripper opening in Ignition Gazebo physics -->

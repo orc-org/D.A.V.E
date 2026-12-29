@@ -116,6 +116,9 @@ class GazeboArmBackend:
         # match Gazebo's JointPositionController <initial_position> when provided; otherwise seed from first reading
         self.setpoint = {j.name: float(init_q.get(j.name, math.nan)) for j in cfg.joints}
         self.vel, self.effort = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
+        self._last_tff = {j.name: 0.0 for j in cfg.joints}  # retained gravity torque across holds/outages
+        # match rover_arm.xacro's JointPositionController p_gain so t_ff/p_gain cancels gravity droop exactly
+        self._p_gain = {j.name: float(j.driver.get('sim_kp', j.driver.get('kp', 0.0))) for j in cfg.joints}
         self.mode, self.watchdog_ok = 'no_link', False
 
     @property
@@ -154,8 +157,13 @@ class GazeboArmBackend:
                 self.setpoint[j.name] = max(j.min_pos, min(j.max_pos, float(q_des[j.name])))
             elif not math.isfinite(self.setpoint[j.name]):
                 self.setpoint[j.name] = self.pos[j.name]
+            if j.name in t_ff and math.isfinite(t_ff[j.name]):
+                self._last_tff[j.name] = max(-j.max_torque_nm, min(j.max_torque_nm, float(t_ff[j.name])))
+            # algebraically inject MIT gravity feedforward into Gazebo's position controller: P*(q + t_ff/P - pos) = P*(q - pos) + t_ff
+            pg = self._p_gain.get(j.name, 0.0)
+            ff_bias = (self._last_tff[j.name] / pg) if pg > 1e-3 else 0.0
             if j.name in self._cmd_pubs:
-                self._cmd_pubs[j.name](self.setpoint[j.name])
+                self._cmd_pubs[j.name](self.setpoint[j.name] + ff_bias)
             if j.name == 'gripper':
                 for fname, mult in FINGERS:
                     if fname in self._cmd_pubs:

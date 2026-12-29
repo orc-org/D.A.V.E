@@ -409,20 +409,21 @@ def test_gazebo_backend_gates_feedback_tracks_fingers_and_holds_setpoint():
     be.update_joint_state(JointState(name=list(stowed), position=[stowed[n] for n in stowed]))
     assert be.link_ok
 
-    # track publishes clamped targets plus symmetric +-0.5 parallel finger positions
+    # track publishes clamped targets plus symmetric +-0.5 parallel finger positions (and gravity t_ff/p_gain bias)
     ready = cfg.presets['ready']
-    telem = be.step(ready, {}, {}, 'track', 0.02, cmd_fresh=True)
+    telem = be.step(ready, {}, {'shoulder_pitch': -10.0}, 'track', 0.02, cmd_fresh=True)
     assert be.mode == 'track' and be.watchdog_ok and telem['shoulder_pitch']['online'] is True
-    assert math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'])
+    assert math.isclose(be.setpoint['shoulder_pitch'], ready['shoulder_pitch'])  # reported setpoint stays unbiased
+    assert math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'] - 10.0 / be._p_gain['shoulder_pitch'])
     assert math.isclose(sent['left_finger_joint'], 0.5 * ready['gripper'])
     assert math.isclose(sent['right_finger_joint'], -0.5 * ready['gripper'])
 
-    # estop and stale watchdog freeze setpoint instead of chasing measured sag
+    # estop and stale watchdog freeze setpoint AND retain gravity feedforward instead of chasing sag
     be.update_joint_state(JointState(name=list(ready), position=[ready[n] - 0.05 for n in ready]))
     be.step(stowed, {}, {}, 'estop', 0.02, cmd_fresh=True)
-    assert be.mode == 'estop' and math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'])
+    assert be.mode == 'estop' and math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'] - 10.0 / be._p_gain['shoulder_pitch'])
     be.step(stowed, {}, {}, 'track', 0.02, cmd_fresh=False)
-    assert be.mode == 'hold' and not be.watchdog_ok and math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'])
+    assert be.mode == 'hold' and not be.watchdog_ok and math.isclose(sent['shoulder_pitch'], ready['shoulder_pitch'] - 10.0 / be._p_gain['shoulder_pitch'])
 
     # stale /joint_states drops link_ok back to no_link
     time.sleep(0.25)
