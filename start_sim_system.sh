@@ -108,6 +108,7 @@ pkill -f "ekf_node" 2>/dev/null
 pkill -f "NAVnode" 2>/dev/null
 pkill -f "rosapi" 2>/dev/null
 pkill -f "slam_odom_bridge" 2>/dev/null
+pkill -f "traversability_node" 2>/dev/null
 for bf in "$BACKENDS_DIR"/*.sh; do [ -f "$bf" ] && (source "$bf"; slam_stop); done
 sleep 1
 
@@ -172,6 +173,13 @@ if [ "$SLAM" != "none" ]; then
             -p sensor_frame:="$sensor_frame" > /tmp/slam_odom_bridge.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("slam_odom_bridge:$!:/tmp/slam_odom_bridge.log")
+        # start Layer 2 2.5D terrain traversability mapper (/terrain/traversability)
+        trav_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/traversability.yaml"
+        ros2 run rover_slam traversability_node --ros-args \
+            --params-file "$trav_cfg" \
+            -p use_sim_time:=true > /tmp/slam_traversability.log 2>&1 &
+        SLAM_PIDS+=("$!")
+        SLAM_CHECKS+=("traversability_node:$!:/tmp/slam_traversability.log")
     fi
 fi
 
@@ -199,6 +207,7 @@ cleanup() {
     for spid in "${SLAM_PIDS[@]}"; do kill -INT "$spid" 2>/dev/null; done
     [ "$SLAM" != "none" ] && declare -F slam_stop >/dev/null && slam_stop
     pkill -f "slam_odom_bridge" 2>/dev/null
+    pkill -f "traversability_node" 2>/dev/null
     pkill -f "ign gazebo" 2>/dev/null
     pkill -f "gz sim" 2>/dev/null
     pkill -f "ruby.*gz" 2>/dev/null
