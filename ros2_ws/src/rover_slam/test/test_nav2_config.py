@@ -16,6 +16,8 @@ def test_nav2_params_contract():
     ctrl = cfg['controller_server']['ros__parameters']['FollowPath']
     assert ctrl['plugin'] == 'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController'
     assert ctrl['use_rotate_to_heading'] is True
+    assert ctrl['max_angular_accel'] >= 10.0
+    assert ctrl['use_cost_regulated_linear_velocity_scaling'] is False
 
     expected = {
         'global_costmap': ('map', '/terrain/traversability_global'),

@@ -2,9 +2,11 @@ import math
 import numpy as np
 
 from rover_slam.slam_odom_bridge import (
+    PoseTwistEstimator,
     SlamPoseGuard,
     quat_to_rot,
     rot_to_quat,
+    rot_to_rotvec,
     rotation_angle_rad,
     sensor_to_base_pose,
     sensor_to_base_twist,
@@ -97,3 +99,30 @@ def test_pose_guard_rejects_nan_jumps_and_detects_staleness():
     assert ok
     assert not guard.is_stale(11.5)
     assert guard.is_stale(11.7)
+
+
+def test_pose_twist_estimator_linear_angular_and_gap_reset():
+    # rot_to_rotvec recovers exact axis-angle for small and moderate rotations
+    assert np.allclose(rot_to_rotvec(_rot_z(0.2)), [0.0, 0.0, 0.2], atol=1e-6)
+    assert np.allclose(rot_to_rotvec(_rot_y(-1e-5)), [0.0, -1e-5, 0.0], atol=1e-9)
+
+    est = PoseTwistEstimator(alpha=1.0, max_dt_sec=1.0)
+    # first sample returns zero
+    v, w = est.update(np.zeros(3), _rot_z(math.pi / 2.0), stamp_sec=1.0)
+    assert np.allclose(v, 0.0) and np.allclose(w, 0.0)
+
+    # drive 0.08 m along +Y while facing +Y (90 deg yaw) in 0.1 s -> +0.8 m/s body forward (+X)
+    v, w = est.update(np.array([0.0, 0.08, 0.0]), _rot_z(math.pi / 2.0), stamp_sec=1.1)
+    assert np.allclose(v, [0.8, 0.0, 0.0], atol=1e-6)
+    assert np.allclose(w, [0.0, 0.0, 0.0], atol=1e-6)
+
+    # spin +0.15 rad CCW in 0.1 s -> +1.5 rad/s body yaw rate
+    v, w = est.update(np.array([0.0, 0.08, 0.0]), _rot_z(math.pi / 2.0 + 0.15), stamp_sec=1.2)
+    assert np.allclose(v, [0.0, 0.0, 0.0], atol=1e-6)
+    assert np.allclose(w, [0.0, 0.0, 1.5], atol=1e-6)
+
+    # stale gap > max_dt_sec or zero dt resets estimate cleanly to zero
+    v, w = est.update(np.array([1.0, 1.0, 0.0]), _rot_z(0.0), stamp_sec=5.0)
+    assert np.allclose(v, 0.0) and np.allclose(w, 0.0)
+    v, w = est.update(np.array([1.1, 1.0, 0.0]), _rot_z(0.0), stamp_sec=5.0)
+    assert np.allclose(v, 0.0) and np.allclose(w, 0.0)
