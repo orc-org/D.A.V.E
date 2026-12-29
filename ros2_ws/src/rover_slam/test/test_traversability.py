@@ -98,3 +98,14 @@ def test_transient_glitch_heals_back_to_free():
     for _ in range(15):
         tmap.update(flat, robot_xyz=(0.0, 0.0, 0.0))
     assert _cell_val(tmap, tmap.compute_occupancy(), 2.0, 0.0) == 0
+
+
+def test_non_rolling_global_map_retains_distant_obstacles():
+    tmap = ElevationTraversabilityMap(cell_size_m=0.50, size_x_m=40.0, size_y_m=40.0, rolling=False)
+    pole = np.array([[-15.0, 0.0, 0.0], [-15.0, 0.0, 0.5], [-15.0, 0.0, 1.0]])
+    tmap.update(pole, robot_xyz=(0.0, 0.0, 0.0))
+    origin_initial = (tmap.origin_x, tmap.origin_y)
+    # drive 18 m away: persistent global map must keep origin fixed and remember pole at x=-15
+    tmap.update(np.empty((0, 3)), robot_xyz=(18.0, 0.0, 0.0))
+    assert (tmap.origin_x, tmap.origin_y) == origin_initial
+    assert _cell_val(tmap, tmap.compute_occupancy(), -15.0, 0.0) == 100

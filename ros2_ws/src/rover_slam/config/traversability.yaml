@@ -21,6 +21,7 @@ traversability_node:
     cell_size_m: 0.30
     size_x_m: 36.0
     size_y_m: 36.0
+    rolling: true
     min_points_per_cell: 1
     max_hits_per_cell: 20.0
 
