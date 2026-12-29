@@ -1,0 +1,37 @@
+# runtime parameters for rover_slam/safety_stop
+# after editing this file, run: colcon build --symlink-install --packages-select rover_slam
+safety_stop:
+  ros__parameters:
+    cmd_in_topic: /cmd_vel_nav
+    cmd_out_topic: /cmd_vel
+    cloud_topic: /lidar/points
+    odom_topic: /odom
+    health_topic: /slam/health
+    stop_topic: /safety/stop
+    marker_topic: /safety/corridors
+    lidar_frame: lidar_link
+
+    # front and rear bumper corridor boxes in raw lidar_link frame (zero TF dependency):
+    #     [rear box]   [ rover 0.70x0.60 ]   [front box]
+    #   -1.10..-0.42      -0.35..+0.35       +0.42..+1.10  (x, meters)
+    #   half-width: +-0.38 m (y); height: -0.35..+0.45 m (z; ground sits at ~-0.55 m)
+    corridor_x_min_m: 0.42
+    corridor_x_max_m: 1.10
+    corridor_half_y_m: 0.38
+    corridor_z_min_m: -0.35
+    corridor_z_max_m: 0.45
+    min_obstacle_points: 5
+    # the box floor rises with the steepest ramp the mapper calls drivable (traversability max_slope_deg),
+    # so the foot of a ramp is not an obstacle. Keep ramp_max_deg equal to max_slope_deg.
+    #     box floor = max(corridor_z_min_m, -lidar_height_m + ramp_margin_m + tan(ramp_max_deg) * (|x| - ramp_start_x_m))
+    lidar_height_m: 0.55
+    ramp_start_x_m: 0.28   # front wheel contact: wheel_x_offset 0.25 + 0.03 m where a 22 deg ramp meets the tire
+    ramp_max_deg: 22.0
+    ramp_margin_m: 0.03
+    # an empty, all-NaN or nearly empty cloud means the LiDAR cannot see, not that the way is clear
+    min_scan_points: 100
+
+    # hard stop limits (zeros both linear and angular velocity)
+    max_tilt_deg: 28.0
+    lidar_timeout_sec: 1.5
+    health_timeout_sec: 2.0

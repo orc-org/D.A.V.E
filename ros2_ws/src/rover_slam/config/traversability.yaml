@@ -1,0 +1,47 @@
+# runtime parameters for rover_slam/traversability_node (Layer 2 baseline)
+# after editing this file, run: colcon build --symlink-install --packages-select rover_slam
+traversability_node:
+  ros__parameters:
+    # input/output ROS topics and TF frames
+    # /lidar/points gives full scan density transformed into odom via 6-DoF SLAM TF;
+    # switch to /slam/cloud_registered if using a dense deskewed SLAM cloud
+    cloud_topic: /lidar/points
+    output_topic: /terrain/traversability
+    odom_frame: odom
+    base_frame: base_footprint
+    publish_rate_hz: 4.0
+
+    # rolling 2.5D grid centered on the rover (slides with rover, snaps to cell edges):
+    #   +--- size_x_m (36 m) ---+
+    #   |  [ ][ ][ ]  <- each tile is cell_size_m x cell_size_m (0.30 m)
+    #   |     [R]     <- rover stays near the middle (18 m lookahead each way)
+    #   +-----------------------+
+    # min_points_per_cell: hits before a tile leaves unknown (-1)
+    # max_hits_per_cell:   rolling memory window (smaller = heals faster, larger = smoother)
+    cell_size_m: 0.30
+    size_x_m: 36.0
+    size_y_m: 36.0
+    min_points_per_cell: 1
+    max_hits_per_cell: 20.0
+
+    # terrain scoring limits (mapped onto OccupancyGrid 0..100):
+    #   slope:     0 deg --- free_slope_deg (5) ---> max_slope_deg (22) ---> 90 deg
+    #   cost:       0 (free)   1..99 (blue -> red)     100 (magenta / lethal)
+    #   step:      |  ___  <- max sudden vertical jump the rover can clear (~wheel hub height;
+    #              |_|        default 0.22 m for 0.15 m wheel radius). marks 100 (lethal) when:
+    #                         (1) z_max - z_min inside one tile >= max_step_m (wall/pole/boulder), or
+    #                         (2) height jump to a neighbor tile >= max_step_m (flags higher curb/cliff)
+    #   roughness: ~^v~^v  <- vertical scatter (std dev) inside one tile >= max_roughness_m
+    #                         (0.08 m) after ignoring minor LiDAR noise => 100 (lethal)
+    free_slope_deg: 5.0
+    max_slope_deg: 22.0
+    max_step_m: 0.22
+    max_roughness_m: 0.08
+
+    # rover chassis self-mask box around base_footprint (points inside are ignored so the
+    # rover does not map its own body as an obstacle; covers 0.70 x 0.60 m footprint):
+    #   x in [-self_filter_x_m, +self_filter_x_m], y in [-self_filter_y_m, +self_filter_y_m],
+    #   z <= base_z + self_filter_z_m
+    self_filter_x_m: 0.50
+    self_filter_y_m: 0.45
+    self_filter_z_m: 0.90
