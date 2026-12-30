@@ -13,13 +13,16 @@
         view: { minX: -0.46, maxX: 1.48, minZ: -0.20, maxZ: 1.23 },  // 1:1 aspect ratio for 460x340 canvas
     };
 
-    const pubs = { preset: null, target: null, jog: null, joint: null, estop: null };
-    const subs = { status: null, hwState: null, hwTelem: null };
+    const pubs = { preset: null, target: null, jog: null, joint: null, estop: null, mobTarget: null, mobCancel: null };
+    const subs = { status: null, hwState: null, hwTelem: null, mobStatus: null };
     let estopActive = false;  // what the arm reports in /arm/status, never what this page last sent
     let statusMs = 0;  // when that report came in
     let estopSinceMs = 0;  // when it first reported the E-stop
     const STATUS_FRESH_MS = 1000;  // /arm/status comes at 10 Hz; an older report can't be used to release the E-stop
     const RELEASE_DELAY_MS = 1000;  // hammering the button must not stop and then release
+    const MOBILE_STATUS_TIMEOUT_MS = 1500;  // /arm/mobile_status publishes at 5 Hz; mark offline if node stops
+    let lastMobileStatusMs = 0;  // timestamp of newest /arm/mobile_status message
+    let mobileWatchdogTimer = null;
     let currentQ = { shoulder_pitch: -1.396, elbow_pitch: 2.182, wrist_roll: 0.0, gripper: 0.0 };  // stowed default
     let targetXZ = { x: 0.95, z: 0.35 };  // draggable workspace target in base_link (m)
     let wsDragging = false;
@@ -99,7 +102,7 @@
         if (typeof data.hw_armed === 'boolean') {
             setBadge('arm-hw-armed-badge', data.hw_armed ? 'ARMED' : 'DISARMED', data.hw_armed ? '#22c55e' : '#ef4444');
         } else {
-            setBadge('arm-hw-armed-badge', backend === 'MOCK_SIM' ? 'SIM' : 'N/A', '#38bdf8');
+            setBadge('arm-hw-armed-badge', (backend === 'MOCK_SIM' || backend === 'GAZEBO') ? 'SIM' : 'N/A', '#38bdf8');
         }
         const grid = $('arm-motor-health-grid');
         const joints = data.joints || {};
@@ -437,15 +440,40 @@
                 publishJoints({ gripper: cm / 100.0 });
             });
         }
+        const mobGo = $('btn-arm-mob-go');
+        if (mobGo && !mobGo.dataset.bound) {
+            mobGo.dataset.bound = '1';
+            mobGo.addEventListener('click', () => {
+                const x = parseFloat($('arm-mob-x').value);
+                const y = parseFloat($('arm-mob-y').value);
+                const z = parseFloat($('arm-mob-z').value);
+                const frameId = ($('arm-mob-frame') && $('arm-mob-frame').value) || 'odom';
+                if (pubs.mobTarget && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+                    pubs.mobTarget.publish(new ROSLIB.Message({
+                        header: { stamp: { sec: 0, nanosec: 0 }, frame_id: frameId },
+                        point: { x, y, z },
+                    }));
+                }
+            });
+        }
+        const mobCancel = $('btn-arm-mob-cancel');
+        if (mobCancel && !mobCancel.dataset.bound) {
+            mobCancel.dataset.bound = '1';
+            mobCancel.addEventListener('click', () => {
+                if (pubs.mobCancel) pubs.mobCancel.publish(new ROSLIB.Message({ data: true }));
+            });
+        }
     }
 
     window.initArmControl = function (ros) {
         window.cleanupArmControl();
-        pubs.preset = new ROSLIB.Topic({ ros, name: '/arm/preset', messageType: 'std_msgs/msg/String' });
-        pubs.target = new ROSLIB.Topic({ ros, name: '/arm/target_pose', messageType: 'geometry_msgs/msg/Point' });
-        pubs.jog    = new ROSLIB.Topic({ ros, name: '/arm/cartesian_jog', messageType: 'geometry_msgs/msg/Twist' });
-        pubs.joint  = new ROSLIB.Topic({ ros, name: '/arm/joint_target', messageType: 'sensor_msgs/msg/JointState' });
-        pubs.estop  = new ROSLIB.Topic({ ros, name: '/arm/estop', messageType: 'std_msgs/msg/Bool' });
+        pubs.preset    = new ROSLIB.Topic({ ros, name: '/arm/preset', messageType: 'std_msgs/msg/String' });
+        pubs.target    = new ROSLIB.Topic({ ros, name: '/arm/target_pose', messageType: 'geometry_msgs/msg/Point' });
+        pubs.jog       = new ROSLIB.Topic({ ros, name: '/arm/cartesian_jog', messageType: 'geometry_msgs/msg/Twist' });
+        pubs.joint     = new ROSLIB.Topic({ ros, name: '/arm/joint_target', messageType: 'sensor_msgs/msg/JointState' });
+        pubs.estop     = new ROSLIB.Topic({ ros, name: '/arm/estop', messageType: 'std_msgs/msg/Bool' });
+        pubs.mobTarget = new ROSLIB.Topic({ ros, name: '/arm/mobile_target', messageType: 'geometry_msgs/msg/PointStamped' });
+        pubs.mobCancel = new ROSLIB.Topic({ ros, name: '/arm/mobile_cancel', messageType: 'std_msgs/msg/Bool' });
 
         subs.status = new ROSLIB.Topic({ ros, name: '/arm/status', messageType: 'std_msgs/msg/String' });
         subs.status.subscribe((msg) => {
@@ -472,12 +500,39 @@
         subs.hwTelem.subscribe((msg) => {
             try { renderMotorTelemetry(JSON.parse(msg.data)); } catch (_) { /* ignore malformed telemetry */ }
         });
+
+        subs.mobStatus = new ROSLIB.Topic({ ros, name: '/arm/mobile_status', messageType: 'std_msgs/msg/String' });
+        subs.mobStatus.subscribe((msg) => {
+            try {
+                const mobileStatus = JSON.parse(msg.data);
+                lastMobileStatusMs = Date.now();
+                const state = String(mobileStatus.state || 'IDLE').toUpperCase();
+                const stateColor = state === 'DONE' ? '#22c55e' : (state === 'ABORTED' ? '#ef4444' : (state === 'IDLE' ? '#94a3b8' : '#38bdf8'));
+                setBadge('arm-mobile-badge', state, stateColor);
+                const relativeCoords = mobileStatus.rel_xyz;
+                const hasValidCoords = Array.isArray(relativeCoords) && relativeCoords.length === 3 && relativeCoords.every(Number.isFinite);
+                const coordText = hasValidCoords
+                    ? `rel (${relativeCoords[0].toFixed(2)}, ${relativeCoords[1].toFixed(2)}, ${relativeCoords[2].toFixed(2)}) m`
+                    : 'no active target';
+                if ($('arm-mobile-detail')) $('arm-mobile-detail').textContent = `${mobileStatus.reason || state.toLowerCase()} | ${coordText}`;
+            } catch (_) { /* ignore malformed mobile status */ }
+        });
+        // detect if mobile_manipulator stops publishing while rosbridge remains connected
+        mobileWatchdogTimer = setInterval(() => {
+            if (lastMobileStatusMs > 0 && (Date.now() - lastMobileStatusMs) > MOBILE_STATUS_TIMEOUT_MS) {
+                lastMobileStatusMs = 0;
+                setBadge('arm-mobile-badge', 'OFFLINE', '#94a3b8');
+                if ($('arm-mobile-detail')) $('arm-mobile-detail').textContent = 'offline | mobile_manipulator not publishing';
+            }
+        }, 500);
         if (!gpTimer) gpTimer = setInterval(pollArmGamepad, 100);
     };
 
     window.cleanupArmControl = function () {
         if (joyTimer) { clearInterval(joyTimer); joyTimer = null; }
         if (gpTimer) { clearInterval(gpTimer); gpTimer = null; }
+        if (mobileWatchdogTimer) { clearInterval(mobileWatchdogTimer); mobileWatchdogTimer = null; }
+        lastMobileStatusMs = 0;
         for (const k of Object.keys(subs)) { if (subs[k]) { subs[k].unsubscribe(); subs[k] = null; } }
         for (const k of Object.keys(pubs)) pubs[k] = null;
         showEstop(false);
@@ -486,6 +541,8 @@
         setBadge('arm-keepout-badge', '--', '#94a3b8');
         setBadge('arm-wd-badge', '--', '#94a3b8');
         setBadge('arm-hw-armed-badge', '--', '#94a3b8');
+        setBadge('arm-mobile-badge', 'OFFLINE', '#94a3b8');
+        if ($('arm-mobile-detail')) $('arm-mobile-detail').textContent = 'offline | connect to control mobile manipulation';
     };
 
     document.addEventListener('DOMContentLoaded', () => {
