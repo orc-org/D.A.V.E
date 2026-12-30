@@ -27,7 +27,7 @@ void InstrumentPanel::removeInstrument(Vector2 mousePosition)
 {
     _instruments.erase(
         std::remove_if(_instruments.begin(), _instruments.end(),
-            [&](const auto& instrument) { return instrument->isClicked(mousePosition); }),
+            [&](const auto& instrument) { return instrument->IsClicked(mousePosition); }),
         _instruments.end());
 }
 

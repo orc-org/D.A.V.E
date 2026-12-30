@@ -27,8 +27,6 @@ private:
     list<SimpleDisplay> _displays;
 
 protected:
-
-    int _buttonSpacing; // distance between buttons
     
     Rectangle _displayRectangle; // Used to tell the simple display where is is allowed to draw to (it's the destination rectangle for the display)
     
@@ -37,6 +35,7 @@ protected:
 public:
 
     SimpleMFD();
+    SimpleMFD(Vector2 position, Vector2 Size);
 
     virtual void Init();
 
