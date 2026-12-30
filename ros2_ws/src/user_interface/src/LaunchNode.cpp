@@ -4,7 +4,8 @@ LaunchNode::LaunchNode() : rclcpp::Node("LaunchNode")
 {
 	std::cout << "Great Success" << std::endl;
 
-    DisplayGUI(); // DELETE THIS AND MAKE IT RUN ON IT'S OWN THREAD
+    std::thread display_thread(&LaunchNode::DisplayGUI, this);
+    display_thread.detach();
 }
 
 void LaunchNode::DisplayGUI()
