@@ -170,6 +170,13 @@ def generate_launch_description():
                     output='screen',
                     parameters=[{'use_sim_time': sim_time, 'backend': 'gazebo', 'initial_preset': 'stowed'}],
                 ),
+                Node(
+                    package='arm_controller',
+                    executable='mobile_manipulator',
+                    name='mobile_manipulator',
+                    output='screen',
+                    parameters=[{'use_sim_time': sim_time}],
+                ),
             ])
         return actions
 
