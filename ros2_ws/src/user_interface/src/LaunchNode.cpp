@@ -36,7 +36,7 @@ void LaunchNode::DisplayGUI()
 
     InstrumentPanel instrumentPanel;
 
-    while (!WindowShouldClose())
+    while (rclcpp::ok() && !WindowShouldClose()) // Ctrl+C also closes the window
     {
         instrumentPanel.Update(GetFrameTime());
         instrumentPanel.Draw(canvas); // draw onto render texture
@@ -65,6 +65,7 @@ void LaunchNode::DisplayGUI()
     UnloadRenderTexture(canvas);
     RM::get().Unload();
     CloseWindow();
+    rclcpp::shutdown(); // closing the window ends the node
 }
 
 int main(int argc, char** argv) {
@@ -72,7 +73,8 @@ int main(int argc, char** argv) {
     (void)argv;
 
     rclcpp::init(argc, argv);
-    rclcpp::spin(std::make_shared<LaunchNode>());
+    auto node = std::make_shared<LaunchNode>();
+    if (rclcpp::ok()) rclcpp::spin(node); // the window may already have shut us down
     rclcpp::shutdown();
     return 0;
 }

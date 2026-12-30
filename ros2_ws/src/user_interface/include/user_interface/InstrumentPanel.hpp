@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 #include "Instruments/AdvancedTextDisplay.hpp"
 #include "Instruments/Instrument.hpp"
@@ -23,10 +24,10 @@ class InstrumentPanel
 {
 private:
 
-    vector<Instrument*> _instruments;
-    InstrumentPanelState _state;
+    vector<std::unique_ptr<Instrument>> _instruments;
+    InstrumentPanelState _state = InstrumentPanelState::DISPLAY_MODE;
 
-    void addInstrument(Instrument* instrument);
+    void addInstrument(std::unique_ptr<Instrument> instrument);
 
     void removeInstrument(Vector2 mousePosition);
 

@@ -7,6 +7,7 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 
 include(FetchContent)
@@ -44,11 +45,15 @@ target_include_directories(LaunchNode PUBLIC
   $<INSTALL_INTERFACE:include>
   ${raygui_SOURCE_DIR})
 target_compile_features(LaunchNode PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
-ament_target_dependencies(LaunchNode rclcpp)
+ament_target_dependencies(LaunchNode ament_index_cpp rclcpp)
 target_link_libraries(LaunchNode raylib)
 
 install(TARGETS LaunchNode
   DESTINATION lib/${PROJECT_NAME}
+)
+
+install(DIRECTORY assets
+  DESTINATION share/${PROJECT_NAME}
 )
 
 ament_export_include_directories(include)
