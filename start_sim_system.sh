@@ -109,6 +109,7 @@ pkill -f "drive_node" 2>/dev/null
 pkill -f "motion_coordinator" 2>/dev/null
 pkill -f "arm_coordinator" 2>/dev/null
 pkill -f "arm_hw_bridge" 2>/dev/null
+pkill -f "mobile_manipulator" 2>/dev/null
 pkill -f "vesc_can_driver_node" 2>/dev/null
 pkill -f "ekf_node" 2>/dev/null
 pkill -f "NAVnode" 2>/dev/null
@@ -263,6 +264,7 @@ pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_n
     pkill -f "motion_coordinator" 2>/dev/null
     pkill -f "arm_coordinator" 2>/dev/null
     pkill -f "arm_hw_bridge" 2>/dev/null
+    pkill -f "mobile_manipulator" 2>/dev/null
     pkill -f "vesc_can_driver_node" 2>/dev/null
     pkill -f "ekf_node" 2>/dev/null
     pkill -f "NAVnode" 2>/dev/null
