@@ -66,5 +66,6 @@ presets:
 # approach-then-reach docking tuning in base_link frame (used by mobile_manipulator node)
 mobile_manipulation:
   {preferred_standoff_x: 0.95, base_link_z_offset: 0.15, max_lin_vel: 0.30, max_ang_vel: 0.60, min_ang_vel: 0.20,
-   dist_tol_m: 0.06, align_tol_deg: 7.0, final_yaw_tol_deg: 2.3, reach_y_tol_m: 0.08, reach_pos_tol_m: 0.045,
-   settle_s: 0.35, stow_timeout_s: 8.0, approach_timeout_s: 45.0, reach_timeout_s: 10.0}
+   dist_tol_m: 0.06, park_tol_m: 0.06, align_tol_deg: 7.0, final_yaw_tol_deg: 2.3, reach_y_tol_m: 0.08,
+   reach_pos_tol_m: 0.045, wrist_roll_tol_deg: 5.0, settle_s: 0.35, stow_timeout_s: 8.0, approach_timeout_s: 45.0,
+   reach_timeout_s: 10.0}
