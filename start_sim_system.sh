@@ -87,6 +87,13 @@ if [ "$SLAM" != "none" ]; then
     if [[ " ${LAUNCH_ARGS[*]} " != *" publish_odom_tf:="* ]]; then
         LAUNCH_ARGS=("publish_odom_tf:=false" "${LAUNCH_ARGS[@]}")
     fi
+    # route mobile_manipulator through safety_stop and 6-DoF SLAM odometry when SLAM is active
+    if [[ " ${LAUNCH_ARGS[*]} " != *" mobile_cmd_vel_topic:="* ]]; then
+        LAUNCH_ARGS=("mobile_cmd_vel_topic:=/cmd_vel_nav" "${LAUNCH_ARGS[@]}")
+    fi
+    if [[ " ${LAUNCH_ARGS[*]} " != *" mobile_odom_topic:="* ]]; then
+        LAUNCH_ARGS=("mobile_odom_topic:=/odom/slam" "${LAUNCH_ARGS[@]}")
+    fi
 fi
 
 # FastDDS Hybrid Profile (disables broken SHM, enables local multicast for unlimited nodes + unicast antenna peers)

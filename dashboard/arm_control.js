@@ -13,7 +13,7 @@
         view: { minX: -0.46, maxX: 1.48, minZ: -0.20, maxZ: 1.23 },  // 1:1 aspect ratio for 460x340 canvas
     };
 
-    const pubs = { preset: null, target: null, jog: null, joint: null, estop: null, mobTarget: null, mobCancel: null };
+    const pubs = { preset: null, target: null, jog: null, joint: null, estop: null, mobTarget: null, mobPose: null, mobCancel: null };
     const subs = { status: null, hwState: null, hwTelem: null, mobStatus: null };
     let estopActive = false;  // what the arm reports in /arm/status, never what this page last sent
     let statusMs = 0;  // when that report came in
@@ -444,14 +444,38 @@
         if (mobGo && !mobGo.dataset.bound) {
             mobGo.dataset.bound = '1';
             mobGo.addEventListener('click', () => {
-                const x = parseFloat($('arm-mob-x').value);
-                const y = parseFloat($('arm-mob-y').value);
-                const z = parseFloat($('arm-mob-z').value);
+                const targetX = parseFloat($('arm-mob-x').value);
+                const targetY = parseFloat($('arm-mob-y').value);
+                const targetZ = parseFloat($('arm-mob-z').value);
                 const frameId = ($('arm-mob-frame') && $('arm-mob-frame').value) || 'odom';
-                if (pubs.mobTarget && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+                if (!Number.isFinite(targetX) || !Number.isFinite(targetY) || !Number.isFinite(targetZ)) return;
+                const yawRaw = $('arm-mob-yaw') ? $('arm-mob-yaw').value.trim() : '';
+                if (yawRaw !== '') {
+                    const yawDeg = parseFloat(yawRaw);
+                    const rollRaw = $('arm-mob-roll') ? $('arm-mob-roll').value.trim() : '';
+                    const rollDeg = rollRaw === '' ? 0.0 : parseFloat(rollRaw);
+                    if (!pubs.mobPose || !Number.isFinite(yawDeg) || !Number.isFinite(rollDeg)) return;
+                    // intrinsic ZYX quaternion q_z(yaw) * q_x(roll) matching mobile_manipulator_node.py
+                    const halfYaw = (yawDeg * Math.PI) / 360.0;
+                    const halfRoll = (rollDeg * Math.PI) / 360.0;
+                    const cosYaw = Math.cos(halfYaw), sinYaw = Math.sin(halfYaw);
+                    const cosRoll = Math.cos(halfRoll), sinRoll = Math.sin(halfRoll);
+                    pubs.mobPose.publish(new ROSLIB.Message({
+                        header: { stamp: { sec: 0, nanosec: 0 }, frame_id: frameId },
+                        pose: {
+                            position: { x: targetX, y: targetY, z: targetZ },
+                            orientation: {
+                                x: cosYaw * sinRoll,
+                                y: sinYaw * sinRoll,
+                                z: sinYaw * cosRoll,
+                                w: cosYaw * cosRoll,
+                            },
+                        },
+                    }));
+                } else if (pubs.mobTarget) {
                     pubs.mobTarget.publish(new ROSLIB.Message({
                         header: { stamp: { sec: 0, nanosec: 0 }, frame_id: frameId },
-                        point: { x, y, z },
+                        point: { x: targetX, y: targetY, z: targetZ },
                     }));
                 }
             });
@@ -473,6 +497,7 @@
         pubs.joint     = new ROSLIB.Topic({ ros, name: '/arm/joint_target', messageType: 'sensor_msgs/msg/JointState' });
         pubs.estop     = new ROSLIB.Topic({ ros, name: '/arm/estop', messageType: 'std_msgs/msg/Bool' });
         pubs.mobTarget = new ROSLIB.Topic({ ros, name: '/arm/mobile_target', messageType: 'geometry_msgs/msg/PointStamped' });
+        pubs.mobPose   = new ROSLIB.Topic({ ros, name: '/arm/mobile_pose', messageType: 'geometry_msgs/msg/PoseStamped' });
         pubs.mobCancel = new ROSLIB.Topic({ ros, name: '/arm/mobile_cancel', messageType: 'std_msgs/msg/Bool' });
 
         subs.status = new ROSLIB.Topic({ ros, name: '/arm/status', messageType: 'std_msgs/msg/String' });
@@ -514,7 +539,10 @@
                 const coordText = hasValidCoords
                     ? `rel (${relativeCoords[0].toFixed(2)}, ${relativeCoords[1].toFixed(2)}, ${relativeCoords[2].toFixed(2)}) m`
                     : 'no active target';
-                if ($('arm-mobile-detail')) $('arm-mobile-detail').textContent = `${mobileStatus.reason || state.toLowerCase()} | ${coordText}`;
+                const orientText = Number.isFinite(mobileStatus.approach_yaw_deg)
+                    ? ` | yaw ${mobileStatus.approach_yaw_deg.toFixed(0)}°${Number.isFinite(mobileStatus.wrist_roll_deg) ? ` roll ${mobileStatus.wrist_roll_deg.toFixed(0)}°` : ''}`
+                    : '';
+                if ($('arm-mobile-detail')) $('arm-mobile-detail').textContent = `${mobileStatus.reason || state.toLowerCase()} | ${coordText}${orientText}`;
             } catch (_) { /* ignore malformed mobile status */ }
         });
         // detect if mobile_manipulator stops publishing while rosbridge remains connected

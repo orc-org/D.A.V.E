@@ -64,6 +64,8 @@ def generate_launch_description():
     def dynamic_sim_nodes(context):
         sim_time = _as_bool(LaunchConfiguration('use_sim_time').perform(context))
         en_arm = _as_bool(LaunchConfiguration('enable_arm').perform(context))
+        mobile_cmd_vel_topic = LaunchConfiguration('mobile_cmd_vel_topic').perform(context)
+        mobile_odom_topic = LaunchConfiguration('mobile_odom_topic').perform(context)
         en_lidar = _as_bool(LaunchConfiguration('enable_lidar').perform(context))
         en_imu = _as_bool(LaunchConfiguration('enable_imu').perform(context))
         en_camera = _as_bool(LaunchConfiguration('enable_camera').perform(context))
@@ -175,7 +177,11 @@ def generate_launch_description():
                     executable='mobile_manipulator',
                     name='mobile_manipulator',
                     output='screen',
-                    parameters=[{'use_sim_time': sim_time}],
+                    parameters=[{
+                        'use_sim_time': sim_time,
+                        'cmd_vel_topic': mobile_cmd_vel_topic,
+                        'odom_topic': mobile_odom_topic,
+                    }],
                 ),
             ])
         return actions
@@ -299,6 +305,16 @@ def generate_launch_description():
             'publish_odom_tf',
             default_value='true',
             description='Bridge Gazebo DiffDrive odom -> base_footprint TF (set false when SLAM owns odom TF)',
+        ),
+        DeclareLaunchArgument(
+            'mobile_cmd_vel_topic',
+            default_value='/cmd_vel',
+            description='Velocity topic for mobile_manipulator (/cmd_vel_nav when safety_stop is active)',
+        ),
+        DeclareLaunchArgument(
+            'mobile_odom_topic',
+            default_value='/odom',
+            description='Odometry topic for mobile_manipulator (/odom/slam when SLAM is active)',
         ),
         DeclareLaunchArgument(
             'world',
