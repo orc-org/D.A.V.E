@@ -208,3 +208,103 @@ def test_slope_cost_exponent_discounts_mild_grades_relative_to_steep():
     g_lin, g_pow = lin.compute_occupancy(), pow_m.compute_occupancy()
     assert _cell_val(pow_m, g_pow, 2.5, 0.0) < _cell_val(lin, g_lin, 2.5, 0.0)
     assert 55 <= _cell_val(pow_m, g_pow, -2.5, 0.0) < 100
+
+
+def _l2_scan(ground, x, rng, slope_deg=0.0):
+    """Non-repeating L2-like scan of z = ground(x) from a rover at x on a slope of slope_deg along +X."""
+    n, a = 2800, math.radians(slope_deg)
+    az, el = rng.uniform(-math.pi, math.pi, n), rng.uniform(-math.radians(48), math.radians(48), n)
+    d = np.stack([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)], axis=1)
+    d = d @ np.array([[math.cos(a), 0.0, -math.sin(a)], [0.0, 1.0, 0.0], [math.sin(a), 0.0, math.cos(a)]]).T
+    origin = np.array([x - 0.55 * math.sin(a), 0.0, float(ground(np.array([x]))[0]) + 0.55 * math.cos(a)])
+    hit = np.full(n, np.nan)
+    for t in np.arange(0.1, 7.0, 0.02):
+        below = np.isnan(hit) & (origin[2] + d[:, 2] * t <= ground(origin[0] + d[:, 0] * t))
+        hit[below] = t
+    ok = np.isfinite(hit)
+    return origin + d[ok] * (hit[ok] + rng.normal(0.0, 0.02, ok.sum()))[:, None]
+
+
+def _drive_l2(ground, slope_deg=0.0, extra=None):
+    tmap, rng = ElevationTraversabilityMap(), np.random.default_rng(1)
+    for x in np.arange(0.0, 1.6, 0.1):
+        pts = _l2_scan(ground, x, rng, slope_deg)
+        tmap.update(pts if extra is None else np.vstack([pts, extra(rng)]), (x, 0.0, float(ground(np.array([x]))[0])))
+    return tmap, tmap.compute_occupancy()
+
+
+def _tiles(tmap, grid, x0, x1, y1=0.9):
+    col = lambda x: int((x - tmap.origin_x) // tmap.cs)
+    row = lambda y: int((y - tmap.origin_y) // tmap.cs)
+    return grid[row(-y1):row(y1) + 1, col(x0):col(x1) + 1]
+
+
+def test_overhead_object_is_ignored_but_walls_are_not():
+    def branch(rng):
+        return np.column_stack([rng.uniform(2.4, 3.6, 200), rng.uniform(-0.9, 0.9, 200), rng.normal(2.5, 0.02, 200)])
+
+    def flat(x):
+        return np.zeros_like(x)
+
+    tmap, grid = _drive_l2(flat, extra=branch)
+    assert not (_tiles(tmap, grid, 2.4, 3.6) == 100).any()
+    # branch seen before the ground below it
+    tmap = ElevationTraversabilityMap()
+    tmap.update(branch(np.random.default_rng(2)), (0.0, 0.0, 0.0))
+    rng = np.random.default_rng(1)
+    for x in np.arange(0.0, 1.6, 0.1):
+        tmap.update(_l2_scan(flat, x, rng), (x, 0.0, 0.0))
+    assert not (_tiles(tmap, tmap.compute_occupancy(), 2.4, 3.6) == 100).any()
+    # a 3 m wall stays lethal
+    tmap, grid = _drive_l2(lambda x: np.where(x >= 3.1, 3.0, 0.0))
+    assert (_tiles(tmap, grid, 2.8, 3.4) == 100).any(axis=1).all()
+
+
+def test_stray_return_below_ground_does_not_hide_the_ground():
+    # before and after the tile has seen ground
+    for when in (0, 5):
+        tmap, rng = ElevationTraversabilityMap(), np.random.default_rng(0)
+        for i in range(80):
+            pts = np.column_stack([rng.uniform(-5.0, 5.0, (4000, 2)), rng.normal(0.0, 0.02, 4000)])
+            if i == when:
+                pts = np.vstack([pts, [[3.05, 0.05, -2.0]]])
+            tmap.update(pts, robot_xyz=(0.0, 0.0, 0.0))
+        assert 0 <= _cell_val(tmap, tmap.compute_occupancy(), 3.05, 0.05) < 100, when
+
+
+def _flat_scan(rng, z=0.0, box=None, n=4000):
+    pts = np.column_stack([rng.uniform(-5.0, 5.0, (n, 2)), rng.normal(z, 0.02, n)])
+    if box is not None:  # 0.8 m tall box filling the tile at (3.05, 0.05)
+        pts = np.vstack([pts, np.column_stack([np.full((12, 2), (3.05, 0.05)), z + np.linspace(0.05, box, 12)])])
+    return pts
+
+
+def test_obstacle_is_seen_after_the_slam_height_shifts():
+    for shift in (-3.0, 1.6, 3.0):
+        tmap, rng = ElevationTraversabilityMap(rolling=False), np.random.default_rng(0)
+        for _ in range(30):
+            tmap.update(_flat_scan(rng), robot_xyz=(0.0, 0.0, 0.0))
+        for _ in range(60):
+            tmap.update(_flat_scan(rng, shift, box=0.8), robot_xyz=(0.0, 0.0, shift))
+        assert _cell_val(tmap, tmap.compute_occupancy(), 3.05, 0.05) == 100, shift
+
+
+def test_obstacle_is_seen_after_repeated_returns_below_ground():
+    tmap, rng = ElevationTraversabilityMap(), np.random.default_rng(0)
+    for _ in range(2):
+        tmap.update(np.array([[3.05, 0.05, -2.0]] * 3), robot_xyz=(0.0, 0.0, 0.0))
+    for _ in range(60):
+        tmap.update(_flat_scan(rng, box=0.8), robot_xyz=(0.0, 0.0, 0.0))
+    assert _cell_val(tmap, tmap.compute_occupancy(), 3.05, 0.05) == 100
+
+
+def test_tall_post_stays_lethal_after_driving_away():
+    for z0 in (0.0, 4.0):
+        tmap = ElevationTraversabilityMap(rolling=False)
+        post = np.column_stack([np.full((12, 2), (3.05, 0.05)), z0 + np.linspace(0.3, 3.0, 12)])
+        for _ in range(5):
+            tmap.update(post, robot_xyz=(0.0, 0.0, z0))
+        assert _cell_val(tmap, tmap.compute_occupancy(), 3.05, 0.05) == 100
+        # from 10 m away only one return, low on the post
+        tmap.update(np.array([[3.05, 0.05, z0 + 0.2]]), robot_xyz=(-7.0, 0.0, z0))
+        assert _cell_val(tmap, tmap.compute_occupancy(), 3.05, 0.05) == 100, z0

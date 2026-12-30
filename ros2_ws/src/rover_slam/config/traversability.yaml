@@ -40,6 +40,8 @@ traversability_node:
     slope_cost_exponent: 1.5  # >1 keeps gentle 5..10 deg slopes cheap while ramping 15..21 deg sharply
     max_step_m: 0.22
     max_roughness_m: 0.08
+    # returns this far above the ground of the same tile are overhead (branch, bridge) and ignored
+    overhead_clearance_m: 1.5
 
     # rover chassis self-mask box around base_footprint (points inside are ignored so the
     # rover does not map its own body as an obstacle; padded for diagonal corners + 20 deg hill pitch):
