@@ -58,6 +58,7 @@ class UdpArmBackend:
         self._link_timeout_s, self._last_rx_s = float(net.get('watchdog_timeout_ms', 200)) * 1e-3, -math.inf
         self.pos = {j.name: math.nan for j in cfg.joints}  # NaN = the BeagleBone doesn't know, don't guess a pose
         self.setpoint = dict(self.pos)  # what the BeagleBone is holding each joint at
+        self.hw_armed: Optional[bool] = None  # P8.27 ARMED_MON reported by BeagleBone cape
         self.vel, self.effort = {j.name: 0.0 for j in cfg.joints}, {j.name: 0.0 for j in cfg.joints}
         self._last_telem: Dict[str, Dict[str, float]] = {}
 
@@ -85,6 +86,12 @@ class UdpArmBackend:
             if decoded is None:
                 continue
             _, self.mode, self.watchdog_ok, joints = decoded
+            try:
+                raw_dict = json.loads(raw.decode('utf-8'))
+                if 'hw_armed' in raw_dict:
+                    self.hw_armed = bool(raw_dict['hw_armed'])
+            except Exception:
+                pass
             self.rx_count, self._last_telem, self._last_rx_s = self.rx_count + 1, joints, time.monotonic()
             for j in self.cfg.joints:
                 if j.name in joints:
@@ -232,7 +239,10 @@ class ArmHwBridgeNode(Node):
         telem = self._backend.step(self._last_cmd_q, self._last_cmd_v, self._last_cmd_tff, self._last_cmd_mode, 1.0 / self._rate_hz, cmd_fresh, ts_ms=int(now_s * 1000))
         self._tick += 1
         if self._tick % 5 == 0:
-            self._tel_pub.publish(String(data=json.dumps({'backend': self._backend_name, 'mode': self._backend.mode, 'watchdog_ok': self._backend.watchdog_ok, 'cmd_fresh': cmd_fresh, 'joints': telem})))
+            payload = {'backend': self._backend_name, 'mode': self._backend.mode, 'watchdog_ok': self._backend.watchdog_ok, 'cmd_fresh': cmd_fresh, 'joints': telem}
+            if getattr(self._backend, 'hw_armed', None) is not None:
+                payload['hw_armed'] = self._backend.hw_armed
+            self._tel_pub.publish(String(data=json.dumps(payload)))
         if not self._backend.link_ok:
             return  # nobody gets a joint state we didn't measure
         stamp, arm_names = self.get_clock().now().to_msg(), [j.name for j in self._cfg.joints]
