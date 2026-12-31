@@ -247,10 +247,10 @@ function connectROS() {
 }
 
 function setupROSInterfaces() {
-    // Publishers
+    // Publishers (teleop routes through cmd_vel_mux -> /cmd_vel so manual overrides autonomy cleanly)
     cmdVelPub = new ROSLIB.Topic({
         ros: ros,
-        name: '/cmd_vel',
+        name: '/cmd_vel_teleop',
         messageType: 'geometry_msgs/msg/Twist'
     });
 
@@ -564,43 +564,33 @@ function cleanupROSInterfaces() {
 // 2. MODE HANDLING CONTROLS
 // ----------------------------------------------------
 function setControlMode(isAuto) {
-    autoMode = isAuto;
-    
+    autoMode = Boolean(isAuto);
     if (autoMode) {
-        autoBtn.classList.add('active');
-        manualBtn.classList.remove('active');
-        modeDesc.innerText = "Auto Mode: Adjust sliders or press keys to translate the 3D target point. The rover base and arm move automatically using inverse kinematics.";
-        hudMode.innerText = "AUTO (IK)";
-        hudMode.className = "neon-text-amber";
-        
-        autoContainer.classList.remove('hidden');
-        manualContainer.classList.add('hidden');
-        controlPanelTitle.innerText = "CONTROLS";
-        controlPanelTag.innerText = "COORD_INPUT";
-        
-        // Match target coordinates to physical tooltip position on switch
+        if (autoBtn) autoBtn.classList.add('active');
+        if (manualBtn) manualBtn.classList.remove('active');
+        if (modeDesc) modeDesc.innerText = "Auto Mode: Adjust sliders or press keys to translate the 3D target point. The rover base and arm move automatically using inverse kinematics.";
+        if (hudMode) { hudMode.innerText = "AUTO (IK)"; hudMode.className = "neon-text-amber"; }
+        if (autoContainer) autoContainer.classList.remove('hidden');
+        if (manualContainer) manualContainer.classList.add('hidden');
+        if (controlPanelTitle) controlPanelTitle.innerText = "CONTROLS";
+        if (controlPanelTag) controlPanelTag.innerText = "COORD_INPUT";
         targetX = currentTooltipX;
         targetY = currentTooltipY;
         targetZ = currentTooltipZ;
         updateCoordinateSliders();
         publishArmTarget();
-        
         stopRoverMovement();
     } else {
-        manualBtn.classList.add('active');
-        autoBtn.classList.remove('active');
-        modeDesc.innerText = "Manual Mode: Directly steer the rover using keyboard (WASD / Arrows) or the virtual joystick. The motion coordinator solver is disabled.";
-        hudMode.innerText = "MANUAL";
-        hudMode.className = "neon-text-green";
-        
-        manualContainer.classList.remove('hidden');
-        autoContainer.classList.add('hidden');
-        controlPanelTitle.innerText = "CONTROLS";
-        controlPanelTag.innerText = "DRIVE_ACTUATE";
-        
+        if (manualBtn) manualBtn.classList.add('active');
+        if (autoBtn) autoBtn.classList.remove('active');
+        if (modeDesc) modeDesc.innerText = "Manual Mode: Directly steer the rover using keyboard (WASD / Arrows) or the virtual joystick. The motion coordinator solver is disabled.";
+        if (hudMode) { hudMode.innerText = "TELEOP / MUX"; hudMode.className = "neon-text-green"; }
+        if (manualContainer) manualContainer.classList.remove('hidden');
+        if (autoContainer) autoContainer.classList.add('hidden');
+        if (controlPanelTitle) controlPanelTitle.innerText = "CONTROLS";
+        if (controlPanelTag) controlPanelTag.innerText = "DRIVE_ACTUATE";
         stopRoverMovement();
     }
-    
     publishMode();
 }
 
@@ -658,30 +648,36 @@ function getCameraRelativeDirections() {
 }
 
 function updateCoordinateSliders() {
-    sliderX.value = targetX;
-    sliderY.value = targetY;
-    sliderZ.value = targetZ;
-    lblX.innerText = targetX.toFixed(1);
-    lblY.innerText = targetY.toFixed(1);
-    lblZ.innerText = targetZ.toFixed(1);
+    if (sliderX) sliderX.value = targetX;
+    if (sliderY) sliderY.value = targetY;
+    if (sliderZ) sliderZ.value = targetZ;
+    if (lblX) lblX.innerText = targetX.toFixed(1);
+    if (lblY) lblY.innerText = targetY.toFixed(1);
+    if (lblZ) lblZ.innerText = targetZ.toFixed(1);
 }
 
-// Slider event listeners
-sliderX.addEventListener('input', (e) => {
-    targetX = parseFloat(e.target.value);
-    lblX.innerText = targetX.toFixed(1);
-    publishArmTarget();
-});
-sliderY.addEventListener('input', (e) => {
-    targetY = parseFloat(e.target.value);
-    lblY.innerText = targetY.toFixed(1);
-    publishArmTarget();
-});
-sliderZ.addEventListener('input', (e) => {
-    targetZ = parseFloat(e.target.value);
-    lblZ.innerText = targetZ.toFixed(1);
-    publishArmTarget();
-});
+// Slider event listeners (guarded when legacy auto sliders are absent)
+if (sliderX) {
+    sliderX.addEventListener('input', (e) => {
+        targetX = parseFloat(e.target.value);
+        if (lblX) lblX.innerText = targetX.toFixed(1);
+        publishArmTarget();
+    });
+}
+if (sliderY) {
+    sliderY.addEventListener('input', (e) => {
+        targetY = parseFloat(e.target.value);
+        if (lblY) lblY.innerText = targetY.toFixed(1);
+        publishArmTarget();
+    });
+}
+if (sliderZ) {
+    sliderZ.addEventListener('input', (e) => {
+        targetZ = parseFloat(e.target.value);
+        if (lblZ) lblZ.innerText = targetZ.toFixed(1);
+        publishArmTarget();
+    });
+}
 sliderSpeed.addEventListener('input', (e) => {
     targetSpeed = parseFloat(e.target.value);
     lblSpeed.innerText = targetSpeed.toFixed(1);
@@ -981,32 +977,37 @@ function calculateKeyboardVelocities() {
     let forward = 0.0;
     let turn = 0.0;
 
+    const toggleKeyClass = (id, active) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', active);
+    };
+
     if (keysPressed['w'] || keysPressed['arrowup']) {
         forward += 1.0;
-        document.getElementById('key-up').classList.add('active');
+        toggleKeyClass('key-up', true);
     } else {
-        document.getElementById('key-up').classList.remove('active');
+        toggleKeyClass('key-up', false);
     }
 
     if (keysPressed['s'] || keysPressed['arrowdown']) {
         forward -= 1.0;
-        document.getElementById('key-down').classList.add('active');
+        toggleKeyClass('key-down', true);
     } else {
-        document.getElementById('key-down').classList.remove('active');
+        toggleKeyClass('key-down', false);
     }
 
     if (keysPressed['a'] || keysPressed['arrowleft']) {
         turn += 1.0;
-        document.getElementById('key-left').classList.add('active');
+        toggleKeyClass('key-left', true);
     } else {
-        document.getElementById('key-left').classList.remove('active');
+        toggleKeyClass('key-left', false);
     }
 
     if (keysPressed['d'] || keysPressed['arrowright']) {
         turn -= 1.0;
-        document.getElementById('key-right').classList.add('active');
+        toggleKeyClass('key-right', true);
     } else {
-        document.getElementById('key-right').classList.remove('active');
+        toggleKeyClass('key-right', false);
     }
 
     linearSpeed = forward * 0.8 * linearSens;  // max linear speed scaling
@@ -1078,15 +1079,15 @@ function handleJoystickEnd() {
     angularSpeed = 0.0;
 }
 
-// Joystick Event Listeners
-joystickPad.addEventListener('mousedown', handleJoystickStart);
-window.addEventListener('mousemove', handleJoystickMove);
-window.addEventListener('mouseup', handleJoystickEnd);
-
-// Touch support for mobile layouts
-joystickPad.addEventListener('touchstart', handleJoystickStart);
-window.addEventListener('touchmove', handleJoystickMove);
-window.addEventListener('touchend', handleJoystickEnd);
+// Joystick Event Listeners (guarded when legacy virtual joystick is absent)
+if (joystickPad) {
+    joystickPad.addEventListener('mousedown', handleJoystickStart);
+    window.addEventListener('mousemove', handleJoystickMove);
+    window.addEventListener('mouseup', handleJoystickEnd);
+    joystickPad.addEventListener('touchstart', handleJoystickStart);
+    window.addEventListener('touchmove', handleJoystickMove);
+    window.addEventListener('touchend', handleJoystickEnd);
+}
 
 // Gamepad Connection Listeners
 window.addEventListener("gamepadconnected", (e) => {
@@ -1167,11 +1168,11 @@ window.addEventListener('keyup', (e) => {
     keysPressed[key] = false;
     
     if (!autoMode) {
-        // Remove active visual class on key releases
-        if (key === 'w' || key === 'arrowup') document.getElementById('key-up').classList.remove('active');
-        if (key === 's' || key === 'arrowdown') document.getElementById('key-down').classList.remove('active');
-        if (key === 'a' || key === 'arrowleft') document.getElementById('key-left').classList.remove('active');
-        if (key === 'd' || key === 'arrowright') document.getElementById('key-right').classList.remove('active');
+        const clearKey = (id) => { const el = document.getElementById(id); if (el) el.classList.remove('active'); };
+        if (key === 'w' || key === 'arrowup') clearKey('key-up');
+        if (key === 's' || key === 'arrowdown') clearKey('key-down');
+        if (key === 'a' || key === 'arrowleft') clearKey('key-left');
+        if (key === 'd' || key === 'arrowright') clearKey('key-right');
     }
 });
 
@@ -1325,8 +1326,8 @@ if (hudRoll) hudRoll.innerText = "0.0°";
 // 8. INITIALIZATION
 // ----------------------------------------------------
 connectBtn.addEventListener('click', connectROS);
-autoBtn.addEventListener('click', () => setControlMode(true));
-manualBtn.addEventListener('click', () => setControlMode(false));
+if (autoBtn) autoBtn.addEventListener('click', () => setControlMode(true));
+if (manualBtn) manualBtn.addEventListener('click', () => setControlMode(false));
 
 // Load Initial Sliders Values
 setControlMode(false);

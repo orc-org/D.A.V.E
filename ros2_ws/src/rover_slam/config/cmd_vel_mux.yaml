@@ -1,0 +1,37 @@
+# runtime parameters for rover_slam/cmd_vel_mux (velocity arbitration + pause/resume)
+# after editing this file, run: colcon build --symlink-install --packages-select rover_slam
+cmd_vel_mux:
+  ros__parameters:
+    # topic wiring (manual teleop bypasses safety_stop; autonomous dock/nav route through it when enabled)
+    teleop_topic: /cmd_vel_teleop
+    dock_topic: /cmd_vel_dock
+    nav_topic: /cmd_vel_nav
+    auto_out_topic: /cmd_vel_auto
+    safe_in_topic: /cmd_vel_safe
+    cmd_out_topic: /cmd_vel
+    status_topic: /cmd_vel/active_source
+    resume_topic: /cmd_vel_mux/resume
+    clear_paused_topic: /cmd_vel_mux/clear_paused
+    nav_goal_topic: /goal_pose
+    mobile_target_topic: /arm/mobile_target
+    mobile_pose_topic: /arm/mobile_pose
+    mobile_cancel_topic: /arm/mobile_cancel
+    mobile_status_topic: /arm/mobile_status
+    nav_status_topics: [/navigate_to_pose/_action/status, /navigate_through_poses/_action/status]
+    nav_cancel_services: [/navigate_to_pose/_action/cancel_goal, /navigate_through_poses/_action/cancel_goal]
+
+    # set true when safety_stop filters /cmd_vel_auto -> /cmd_vel_safe (SLAM mode)
+    use_safety_stop: false
+
+    # source timeouts (seconds) and zero-velocity deadband for ignoring idle teleop heartbeats
+    teleop_timeout_sec: 0.50
+    dock_timeout_sec: 0.50
+    nav_timeout_sec: 0.50
+    safe_auto_timeout_sec: 0.50
+    moving_deadband: 0.001
+
+    # preemption behavior: manual teleop pauses active autonomy; docking cancels active Nav2
+    pause_autonomy_on_teleop: true
+    cancel_nav_on_dock: true
+    base_link_z_offset: 0.15
+    rate_hz: 20.0

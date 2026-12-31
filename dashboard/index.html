@@ -313,8 +313,10 @@
                     <!-- Right: velocity gate comparison + live Nav2/safety log console -->
                     <div style="display: flex; flex-direction: column; gap: 10px; min-width: 0;">
                         <div class="glass-panel" style="padding: 10px; font-family: monospace; font-size: 0.75rem; display: flex; flex-direction: column; gap: 6px;">
-                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
                                 <span style="color: var(--accent-blue); font-weight: bold;">VELOCITY GATE</span>
+                                <span id="mux-owner-badge" style="padding: 1px 6px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-size: 0.68rem;">MUX: OFFLINE</span>
+                                <button id="btn-mux-resume" class="neon-btn-green" disabled style="padding: 2px 8px; font-size: 0.68rem; opacity: 0.45; cursor: not-allowed;">RESUME AUTO</button>
                                 <span id="nav2-gate-badge" style="padding: 1px 6px; border-radius: 4px; border: 1px solid #64748b; color: #94a3b8; font-size: 0.68rem;">IDLE (NO /cmd_vel_nav)</span>
                             </div>
                             <div>
@@ -881,21 +883,6 @@
                     </div>
                 </section>
 
-                <!-- Panel 2: Mode Selection -->
-                <section class="mode-section glass-panel">
-                    <div class="panel-header">
-                        <h2>CONTROL MODE SELECTION</h2>
-                        <span class="system-tag">DECISION_LOGIC</span>
-                    </div>
-                    <div class="mode-toggles">
-                        <button id="btn-mode-auto" class="mode-btn">AUTO (IK ON)</button>
-                        <button id="btn-mode-manual" class="mode-btn active">MANUAL (IK OFF)</button>
-                    </div>
-                    <p class="mode-description" id="mode-desc-text">
-                        Manual Mode: Directly steer the rover using keyboard (WASD / Arrows) or the virtual joystick. The motion coordinator solver is disabled.
-                    </p>
-                </section>
-
                 <!-- Panel 2.2: System Process Manager -->
                 <section class="module-manager-section glass-panel">
                     <div class="panel-header collapsible-header" id="btn-toggle-modules" style="cursor: pointer; user-select: none;">
@@ -1036,83 +1023,6 @@
                         <div class="slider-wrapper">
                             <label for="slider-target-speed">ARM TARGET SHIFT SCALE: <span id="lbl-target-speed">1.0</span></label>
                             <input type="range" id="slider-target-speed" min="0.1" max="5.0" step="0.1" value="1.0">
-                        </div>
-                    </div>
-                </section>
-
-                <!-- Panel 3: Interactive Controls (Dynamic depending on mode) -->
-                <section class="control-actions-section glass-panel">
-                    <div class="panel-header">
-                        <h2 id="control-panel-title">CONTROLS</h2>
-                        <span class="system-tag" id="control-panel-tag">DRIVE_ACTUATE</span>
-                    </div>
-                    
-                    <!-- AUTO MODE SLIDERS -->
-                    <div id="auto-controls-container" class="control-group hidden">
-                        <div class="slider-wrapper">
-                            <label for="slider-target-x">TARGET X (Distance): <span id="lbl-target-x">25.0</span></label>
-                            <input type="range" id="slider-target-x" min="-10000" max="10000" step="0.5" value="25.0">
-                        </div>
-                        <div class="slider-wrapper">
-                            <label for="slider-target-y">TARGET Y (Horizontal Shift): <span id="lbl-target-y">0.0</span></label>
-                            <input type="range" id="slider-target-y" min="-10000" max="10000" step="0.5" value="0.0">
-                        </div>
-                        <div class="slider-wrapper">
-                            <label for="slider-target-z">TARGET Z (Elevation Height): <span id="lbl-target-z">2.0</span></label>
-                            <input type="range" id="slider-target-z" min="-10000" max="10000" step="0.5" value="2.0">
-                        </div>
-                        <div class="info-bubble">
-                            <p>💡 <strong>Tip:</strong> You can also use <strong>W/S</strong> (X axis), <strong>A/D</strong> (Y axis), and <strong>Q/E</strong> (Z axis) on your keyboard to shift the target point!</p>
-                        </div>
-                    </div>
-
-                    <!-- MANUAL MODE CONTROLS -->
-                    <div id="manual-controls-container" class="control-group">
-                        <!-- Hidden DOM elements to prevent app.js from throwing exceptions -->
-                        <div style="display: none;">
-                            <div id="joystick-pad"><div id="joystick-handle"></div></div>
-                            <div id="key-up"></div>
-                            <div id="key-down"></div>
-                            <div id="key-left"></div>
-                            <div id="key-right"></div>
-                        </div>
-
-                        <!-- Clean Text Explanation of the Controls -->
-                        <div class="control-explanation" style="margin-bottom: 20px; padding: 15px; background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 8px; text-align: center;">
-                            <span class="keyboard-label" style="display: block; font-size: 0.95rem; font-weight: bold; color: var(--neon-blue); text-transform: uppercase; margin-bottom: 6px; letter-spacing: 1px;">Driving Controls</span>
-                            <span class="keyboard-label" style="display: block; font-size: 0.9rem; color: #a0aec0; line-height: 1.4;">Use <strong>W, A, S, D</strong> or the <strong>Arrow Keys</strong> to drive the rover.</span>
-                        </div>
-                        
-                        <!-- Arm manual action buttons -->
-                        <div class="gripper-action-bar" style="margin-bottom: 12px;">
-                            <button id="btn-arm-up" class="neon-btn-blue">ARM UP (PageUp/Q)</button>
-                            <button id="btn-arm-down" class="neon-btn-blue">ARM DOWN (PageDown/E)</button>
-                        </div>
-                        
-                        <!-- Gripper manual action buttons -->
-                        <div class="gripper-action-bar">
-                            <button id="btn-gripper-open" class="neon-btn-amber">OPEN GRIPPER (Z)</button>
-                            <button id="btn-gripper-close" class="neon-btn-green">CLOSE GRIPPER (C)</button>
-                        </div>
-                        
-                        <!-- Light controls -->
-                        <div class="gripper-action-bar" style="margin-top: 12px;">
-                            <button id="btn-light-on" class="neon-btn-blue">LIGHTS ON</button>
-                            <button id="btn-light-off" class="neon-btn-red">LIGHTS OFF</button>
-                        </div>
-                        
-                        <!-- Servo controls -->
-                        <div class="gripper-action-bar" style="margin-top: 12px;">
-                            <button id="btn-servo1-left" class="neon-btn-blue" style="font-size: 0.75rem;">SERVO 1 LEFT</button>
-                            <button id="btn-servo1-right" class="neon-btn-blue" style="font-size: 0.75rem;">SERVO 1 RIGHT</button>
-                        </div>
-                        <div class="gripper-action-bar" style="margin-top: 12px;">
-                            <button id="btn-servo2-left" class="neon-btn-amber" style="font-size: 0.75rem;">SERVO 2 LEFT</button>
-                            <button id="btn-servo2-right" class="neon-btn-amber" style="font-size: 0.75rem;">SERVO 2 RIGHT</button>
-                        </div>
-                        <div class="slider-wrapper" style="margin-top: 10px;">
-                            <label for="slider-gripper">MANUAL GRIPPER STEPPER: <span id="lbl-gripper-val">0 steps</span></label>
-                            <input type="range" id="slider-gripper" min="0" max="40000" step="100" value="0">
                         </div>
                     </div>
                 </section>

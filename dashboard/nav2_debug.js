@@ -2,7 +2,7 @@
 (function () {
     const NAV_NODES = new Set([
         'bt_navigator', 'planner_server', 'controller_server', 'behavior_server',
-        'lifecycle_manager_navigation', 'safety_stop', 'slam_odom_bridge', 'traversability_node',
+        'lifecycle_manager_navigation', 'safety_stop', 'slam_odom_bridge', 'traversability_node', 'cmd_vel_mux',
     ]);
     const GOAL_STATUS = {
         0: ['UNKNOWN', '#94a3b8'], 1: ['ACCEPTED', '#38bdf8'], 2: ['NAVIGATING', '#38bdf8'],
@@ -11,6 +11,8 @@
     };
 
     let subs = [];
+    let muxResumePub = null;
+    let lastMuxStatusMs = 0;
     let state = {
         odom: null, yaw: 0, roll: 0, pitch: 0, tilt: 0,
         grid: null, plan: [],
@@ -204,13 +206,35 @@
         subs.push(t);
     }
 
+    function setResumeButton(enabled, pausedSource) {
+        const resumeBtn = $('btn-mux-resume');
+        if (!resumeBtn) return;
+        resumeBtn.disabled = !enabled;
+        resumeBtn.style.opacity = enabled ? '1' : '0.45';
+        resumeBtn.style.cursor = enabled ? 'pointer' : 'not-allowed';
+        resumeBtn.textContent = enabled && pausedSource ? `RESUME ${String(pausedSource).toUpperCase()}` : 'RESUME AUTO';
+    }
+
+    function updateMuxWatchdog() {
+        if (lastMuxStatusMs > 0 && (Date.now() - lastMuxStatusMs) > 1500) {
+            lastMuxStatusMs = 0;
+            setBadge('mux-owner-badge', 'MUX: OFFLINE', '#94a3b8');
+            setResumeButton(false, null);
+        }
+    }
+
     window.cleanupNav2Debug = function () {
         subs.forEach((s) => { try { s.unsubscribe(); } catch (_) {} });
         subs = [];
+        muxResumePub = null;
+        lastMuxStatusMs = 0;
+        setBadge('mux-owner-badge', 'MUX: OFFLINE', '#94a3b8');
+        setResumeButton(false, null);
     };
 
     window.initNav2Debug = function (ros) {
         window.cleanupNav2Debug();
+        muxResumePub = new ROSLIB.Topic({ ros, name: '/cmd_vel_mux/resume', messageType: 'std_msgs/msg/Bool' });
 
         const clearBtn = $('btn-nav2-clear-log');
         if (clearBtn && !clearBtn._bound) {
@@ -219,6 +243,34 @@
                 if ($('nav2-log-console')) $('nav2-log-console').innerHTML = '';
             });
         }
+        const resumeBtn = $('btn-mux-resume');
+        if (resumeBtn && !resumeBtn._bound) {
+            resumeBtn._bound = true;
+            resumeBtn.addEventListener('click', () => {
+                if (muxResumePub && !resumeBtn.disabled) {
+                    muxResumePub.publish(new ROSLIB.Message({ data: true }));
+                }
+            });
+        }
+
+        addSub(ros, '/cmd_vel/active_source', 'std_msgs/msg/String', (m) => {
+            try {
+                const muxStatus = JSON.parse(m.data);
+                lastMuxStatusMs = Date.now();
+                const active = String(muxStatus.active || 'idle').toUpperCase();
+                const paused = muxStatus.paused ? String(muxStatus.paused).toUpperCase() : null;
+                if (active === 'TELEOP') {
+                    setBadge('mux-owner-badge', 'OWNER: TELEOP', '#38bdf8');
+                } else if (active !== 'IDLE') {
+                    setBadge('mux-owner-badge', `OWNER: ${active}`, '#22c55e');
+                } else if (paused) {
+                    setBadge('mux-owner-badge', `PAUSED: ${paused}`, '#f59e0b');
+                } else {
+                    setBadge('mux-owner-badge', 'OWNER: IDLE', '#94a3b8');
+                }
+                setResumeButton(Boolean(muxStatus.can_resume), paused);
+            } catch (_) { /* ignore malformed mux status json */ }
+        });
 
         addSub(ros, '/slam/health', 'std_msgs/msg/Bool', (m) => {
             state.slamHealthy = m.data;
@@ -302,5 +354,8 @@
         drawCanvas();
     };
 
-    setInterval(updateVelocityUI, 500);
+    setInterval(() => {
+        updateVelocityUI();
+        updateMuxWatchdog();
+    }, 500);
 })();
