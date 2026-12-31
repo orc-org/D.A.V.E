@@ -59,9 +59,15 @@ if [ "$#" -eq 0 ] && [ -t 0 ]; then
     [[ " $req " == *" lidar "* ]] && en_lidar="true" || en_lidar="$(ask_yn "enable 3D LiDAR?" "true")"
     [[ " $req " == *" imu "* ]]   && en_imu="true"   || en_imu="$(ask_yn "enable LiDAR IMU?" "true")"
     [[ " $req " == *" camera "* ]] && en_cam="true"  || en_cam="$(ask_yn "enable RGB-D camera?" "false")"
+    en_ptz="$(ask_yn "enable front/rear PoE PTZ cameras?" "false")"
     en_arm="$(ask_yn "enable robotic arm?" "false")"
+    if [ "$en_arm" = "true" ]; then
+        en_wrist_cam="$(ask_yn "enable wrist USB camera?" "true")"
+    else
+        en_wrist_cam="false"
+    fi
 
-    LAUNCH_ARGS=("world:=$world_val" "enable_lidar:=$en_lidar" "enable_imu:=$en_imu" "enable_camera:=$en_cam" "enable_arm:=$en_arm")
+    LAUNCH_ARGS=("world:=$world_val" "enable_lidar:=$en_lidar" "enable_imu:=$en_imu" "enable_camera:=$en_cam" "enable_ptz_cameras:=$en_ptz" "enable_arm:=$en_arm" "enable_wrist_camera:=$en_wrist_cam")
 else
     while [ "$#" -gt 0 ]; do
         case "$1" in
