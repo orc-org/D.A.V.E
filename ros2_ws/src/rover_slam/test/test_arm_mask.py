@@ -78,3 +78,13 @@ def test_only_points_close_to_the_links_are_dropped():
     joints = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
     pts = np.array([[0.5, 0.11, 0.0], [0.5, 0.13, 0.0], [-0.11, 0.0, 0.0], [-0.13, 0.0, 0.0], [1.0, 0.0, 0.13]])
     assert drop_points_near_chain(pts, joints, 0.12).tolist() == pts[[1, 3, 4]].tolist()
+
+
+def test_non_finite_sky_rays_are_dropped_without_numpy_warnings():
+    import warnings
+    joints = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    pts = np.array([[np.inf, 0.0, 0.0], [-np.inf, np.nan, 0.0], [0.5, 0.05, 0.0], [0.5, 0.50, 0.0]])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        kept = drop_points_near_chain(pts, joints, 0.12)
+    assert not caught and kept.tolist() == [[0.5, 0.50, 0.0]]

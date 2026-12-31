@@ -6,13 +6,16 @@ import numpy as np
 
 
 def drop_points_near_chain(pts: np.ndarray, joints: np.ndarray, radius_m: float) -> np.ndarray:
-    """Return the points further than radius_m from the line through joints (Mx3, same frame as pts)."""
-    near = np.zeros(len(pts), dtype=bool)
-    for a, b in zip(joints[:-1], joints[1:]):
-        ab = b - a
-        t = np.clip((pts - a) @ ab / max(float(ab @ ab), 1e-12), 0.0, 1.0)
-        near |= np.sum((pts - a - t[:, None] * ab) ** 2, axis=1) <= radius_m ** 2
-    return pts[~near]
+    """Return finite points further than radius_m from the line through joints (Mx3, same frame as pts)."""
+    finite_pts = pts[np.all(np.isfinite(pts), axis=1)]
+    if len(finite_pts) == 0:
+        return finite_pts
+    near = np.zeros(len(finite_pts), dtype=bool)
+    for joint_a, joint_b in zip(joints[:-1], joints[1:]):
+        segment = joint_b - joint_a
+        proj = np.clip((finite_pts - joint_a) @ segment / max(float(segment @ segment), 1e-12), 0.0, 1.0)
+        near |= np.sum((finite_pts - joint_a - proj[:, None] * segment) ** 2, axis=1) <= radius_m ** 2
+    return finite_pts[~near]
 
 
 class ArmMask:
