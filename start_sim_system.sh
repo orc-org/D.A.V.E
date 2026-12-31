@@ -87,6 +87,10 @@ if [ "$SLAM" != "none" ]; then
     if [[ " ${LAUNCH_ARGS[*]} " != *" publish_odom_tf:="* ]]; then
         LAUNCH_ARGS=("publish_odom_tf:=false" "${LAUNCH_ARGS[@]}")
     fi
+    # route cmd_vel_mux autonomous lane through safety_stop when SLAM is active
+    if [[ " ${LAUNCH_ARGS[*]} " != *" use_safety_stop:="* ]]; then
+        LAUNCH_ARGS=("use_safety_stop:=true" "${LAUNCH_ARGS[@]}")
+    fi
 fi
 
 # FastDDS Hybrid Profile (disables broken SHM, enables local multicast for unlimited nodes + unicast antenna peers)
@@ -117,6 +121,7 @@ pkill -f "rosapi" 2>/dev/null
 pkill -f "slam_odom_bridge" 2>/dev/null
 pkill -f "traversability_node" 2>/dev/null
 pkill -f "safety_stop" 2>/dev/null
+pkill -f "cmd_vel_mux" 2>/dev/null
 pkill -f "gnss_map_align" 2>/dev/null
 pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_navigator|lifecycle_manager_navigation" 2>/dev/null
 for bf in "$BACKENDS_DIR"/*.sh; do [ -f "$bf" ] && (source "$bf"; slam_stop); done
@@ -198,11 +203,13 @@ if [ "$SLAM" != "none" ]; then
             -p use_sim_time:=true > /tmp/slam_global_traversability.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("global_traversability_node:$!:/tmp/slam_global_traversability.log")
-        # start independent bumper-corridor and tilt safety watchdog (/cmd_vel_nav -> /cmd_vel)
+        # start independent bumper-corridor and tilt safety watchdog (/cmd_vel_auto -> /cmd_vel_safe via cmd_vel_mux)
         safety_cfg="$(ros2 pkg prefix rover_slam)/share/rover_slam/config/safety_stop.yaml"
         ros2 run rover_slam safety_stop --ros-args \
             --params-file "$safety_cfg" \
-            -p use_sim_time:=true > /tmp/slam_safety_stop.log 2>&1 &
+            -p use_sim_time:=true \
+            -p cmd_in_topic:=/cmd_vel_auto \
+            -p cmd_out_topic:=/cmd_vel_safe > /tmp/slam_safety_stop.log 2>&1 &
         SLAM_PIDS+=("$!")
         SLAM_CHECKS+=("safety_stop:$!:/tmp/slam_safety_stop.log")
         # start global GNSS map -> odom TF aligner (identity until valid /gps/fix arrives)
@@ -250,6 +257,7 @@ cleanup() {
     pkill -f "slam_odom_bridge" 2>/dev/null
     pkill -f "traversability_node" 2>/dev/null
 pkill -f "safety_stop" 2>/dev/null
+pkill -f "cmd_vel_mux" 2>/dev/null
 pkill -f "gnss_map_align" 2>/dev/null
 pkill -f "nav2\.launch\.py|controller_server|planner_server|behavior_server|bt_navigator|lifecycle_manager_navigation" 2>/dev/null
     pkill -f "ign gazebo" 2>/dev/null
