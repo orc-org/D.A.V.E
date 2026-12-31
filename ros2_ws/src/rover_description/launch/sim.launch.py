@@ -67,6 +67,8 @@ def generate_launch_description():
         en_lidar = _as_bool(LaunchConfiguration('enable_lidar').perform(context))
         en_imu = _as_bool(LaunchConfiguration('enable_imu').perform(context))
         en_camera = _as_bool(LaunchConfiguration('enable_camera').perform(context))
+        en_ptz_cameras = _as_bool(LaunchConfiguration('enable_ptz_cameras').perform(context))
+        en_wrist_camera = _as_bool(LaunchConfiguration('enable_wrist_camera').perform(context))
         pub_odom_tf = _as_bool(LaunchConfiguration('publish_odom_tf').perform(context))
         gz_flags_val = LaunchConfiguration('gz_flags').perform(context).strip()
         world_path = _resolve_world(pkg_rover_description, LaunchConfiguration('world').perform(context).strip())
@@ -81,6 +83,8 @@ def generate_launch_description():
                 'enable_lidar': 'true' if en_lidar else 'false',
                 'enable_imu': 'true' if en_imu else 'false',
                 'enable_camera': 'true' if en_camera else 'false',
+                'enable_ptz_cameras': 'true' if en_ptz_cameras else 'false',
+                'enable_wrist_camera': 'true' if en_wrist_camera else 'false',
                 'publish_odom_tf': 'true' if pub_odom_tf else 'false',
             },
         ).toxml()
@@ -117,6 +121,19 @@ def generate_launch_description():
                 ('/camera/image', '/camera/color/image'),
                 ('/camera/depth_image', '/camera/depth/image'),
                 ('/camera/camera_info', '/camera/color/camera_info'),
+            ])
+        if en_ptz_cameras:
+            for ptz_name in ('front_ptz', 'rear_ptz'):
+                bridge_args.extend([
+                    f'/camera/{ptz_name}/image@sensor_msgs/msg/Image[ignition.msgs.Image',
+                    f'/camera/{ptz_name}/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
+                    f'/camera/{ptz_name}/pan/cmd_pos@std_msgs/msg/Float64]ignition.msgs.Double',
+                    f'/camera/{ptz_name}/tilt/cmd_pos@std_msgs/msg/Float64]ignition.msgs.Double',
+                ])
+        if en_arm and en_wrist_camera:
+            bridge_args.extend([
+                '/camera/wrist/image@sensor_msgs/msg/Image[ignition.msgs.Image',
+                '/camera/wrist/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
             ])
 
         actions = [
@@ -295,6 +312,16 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_lidar', default_value='true', description='Enable simulated 3D LiDAR'),
         DeclareLaunchArgument('enable_imu', default_value='true', description='Enable simulated LiDAR IMU'),
         DeclareLaunchArgument('enable_camera', default_value='true', description='Enable simulated RGB-D camera'),
+        DeclareLaunchArgument(
+            'enable_ptz_cameras',
+            default_value='false',
+            description='Enable simulated front and rear 2-DOF PoE PTZ cameras'
+        ),
+        DeclareLaunchArgument(
+            'enable_wrist_camera',
+            default_value='true',
+            description='Enable simulated wrist USB camera when enable_arm:=true'
+        ),
         DeclareLaunchArgument(
             'publish_odom_tf',
             default_value='true',

@@ -46,7 +46,7 @@ sensors:
   imu_accel_bias_std: 0.02           # m/s^2
   imu_accel_dyn_bias_std: 0.002      # m/s^2
   imu_dyn_bias_corr_time: 300.0      # s
-  # generic depth camera (model not chosen yet)
+  # generic depth camera (Kinect v2 / RGB-D sensor contract)
   camera_z: 0.10
   camera_rate_hz: 15
   camera_hfov_rad: 1.2
@@ -54,3 +54,38 @@ sensors:
   camera_height: 480
   camera_near: 0.2
   camera_far: 8.0
+
+  # front & rear PoE PTZ cameras (modelled on Reolink E1 Outdoor PoE: 2-DOF pan/tilt RGB)
+  ptz_rate_hz: 15
+  ptz_hfov_rad: 1.5708          # ~90 deg wide-angle end of 2.8-8 mm varifocal lens
+  ptz_width: 640
+  ptz_height: 480
+  ptz_near: 0.15
+  ptz_far: 30.0
+  ptz_pan_limit_deg: 170.0      # +-170 deg yaw around +Z
+  ptz_tilt_min_deg: -60.0       # negative +Y pitch tilts camera upward
+  ptz_tilt_max_deg: 30.0        # positive +Y pitch tilts camera downward
+  ptz_max_vel_rad_s: 1.5
+  ptz_max_torque_nm: 2.0
+  ptz_p_gain: 25.0
+  ptz_d_gain: 0.5
+  front_ptz_x: 0.24             # front-left chassis corner (clear of arm at y=0 and LiDAR)
+  front_ptz_y: 0.18
+  front_ptz_z: 0.06             # pedestal height above chassis top
+  front_ptz_yaw_rad: 0.0        # forward (+X)
+  rear_ptz_x: -0.28             # rear-center chassis top (clear of LiDAR)
+  rear_ptz_y: 0.0
+  rear_ptz_z: 0.06              # pedestal height above chassis top
+  rear_ptz_yaw_rad: 3.14159265  # backward (-X)
+
+  # wrist USB camera mounted on wrist_link (active when enable_arm:=true and enable_wrist_camera:=true)
+  wrist_camera_x: 0.04          # forward along wrist_link toward tool_tip_link
+  wrist_camera_y: 0.0
+  wrist_camera_z: 0.035         # above wrist housing, clear of gripper fingers
+  wrist_camera_pitch_rad: 0.0   # parallel to claw push/insertion axis (+X)
+  wrist_camera_rate_hz: 15
+  wrist_camera_hfov_rad: 1.40   # ~80 deg wide FOV for close-up button/XLR alignment
+  wrist_camera_width: 640
+  wrist_camera_height: 480
+  wrist_camera_near: 0.03       # 3 cm minimum clip for close-range visual servoing
+  wrist_camera_far: 5.0

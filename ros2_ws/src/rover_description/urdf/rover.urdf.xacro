@@ -2,10 +2,12 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dave_rover">
 
   <!-- sensor and tf toggles (overridden by sim.launch.py) -->
-  <xacro:arg name="enable_lidar"    default="true" />
-  <xacro:arg name="enable_imu"      default="true" />
-  <xacro:arg name="enable_camera"   default="true" />
-  <xacro:arg name="publish_odom_tf" default="true" />
+  <xacro:arg name="enable_lidar"        default="true" />
+  <xacro:arg name="enable_imu"          default="true" />
+  <xacro:arg name="enable_camera"       default="true" />
+  <xacro:arg name="enable_ptz_cameras"  default="false" />
+  <xacro:arg name="enable_wrist_camera" default="true" />
+  <xacro:arg name="publish_odom_tf"     default="true" />
 
   <!-- configuration and external parameters -->
   <xacro:arg name="enable_arm" default="false" />
@@ -122,12 +124,12 @@
   <xacro:wheel prefix="rear_left"   x_offset="-${wheel_x_off}" y_offset="${wheel_y_off}" />
   <xacro:wheel prefix="rear_right"  x_offset="-${wheel_x_off}" y_offset="-${wheel_y_off}" />
 
-  <!-- simulated LiDAR, IMU and depth camera (SLAM sensor contract) -->
-  <xacro:include filename="sensors.xacro" />
-
   <!-- front-mounted robotic arm (enable with enable_arm:=true) -->
   <xacro:if value="$(arg enable_arm)">
     <xacro:include filename="rover_arm.xacro" />
   </xacro:if>
+
+  <!-- simulated LiDAR, IMU, depth camera, optional PTZ cameras, and optional wrist camera -->
+  <xacro:include filename="sensors.xacro" />
 
 </robot>
