@@ -28,6 +28,7 @@ setup(
             'safety_stop = rover_slam.safety_stop:main',
             'goto_coord = rover_slam.goto_coord:main',
             'gnss_map_align = rover_slam.gnss_map_align:main',
+            'cmd_vel_mux = rover_slam.cmd_vel_mux:main',
         ],
     },
 )
