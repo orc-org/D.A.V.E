@@ -145,6 +145,15 @@ def generate_launch_description():
                 output='screen',
             ),
         ]
+        if pub_odom_tf:
+            # publish an identity map -> odom fallback when SLAM/gnss_map_align is not active so RViz map Fixed Frame works
+            actions.append(Node(
+                package='tf2_ros',
+                executable='static_transform_publisher',
+                name='sim_map_to_odom_tf',
+                arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
+                parameters=[{'use_sim_time': sim_time}],
+            ))
         if en_camera:
             actions.append(Node(
                 package='ros_gz_bridge',
