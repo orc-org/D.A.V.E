@@ -1,0 +1,59 @@
+# single-source camera configuration for Jetson on-demand ROS 2 perception ingest
+# credentials use environment variables (e.g. export REOLINK_USER=admin REOLINK_PASS=...) so secrets stay out of Git
+# swapping wrist between USB (via MediaMTX) and PoE only requires changing rtsp_*_url (or source_type: v4l2)
+
+defaults:
+  rtsp_transport: tcp           # tcp avoids fragmented UDP H.264 artifacts on local Ethernet
+  rtsp_latency_ms: 50           # low-latency jitter buffer (ms) for rtspsrc
+  idle_shutdown_sec: 3.0        # close stream after all ROS subscribers disconnect for this long
+  reconnect_delay_sec: 2.0      # wait time before retrying a dropped or unreachable camera
+
+cameras:
+  front_ptz:
+    source_type: rtsp
+    codec: h264
+    stream_profile: sub         # use 'sub' (640x360) for lightweight YOLO/ArUco, or 'main' for 1080p
+    rtsp_main_url: "rtsp://${REOLINK_USER:-admin}:${REOLINK_PASS:-}@${FRONT_PTZ_IP:-192.168.1.61}:554/Preview_01_main"
+    rtsp_sub_url:  "rtsp://${REOLINK_USER:-admin}:${REOLINK_PASS:-}@${FRONT_PTZ_IP:-192.168.1.61}:554/Preview_01_sub"
+    optical_frame: front_ptz_camera_optical_frame
+    image_topic: /camera/front_ptz/image
+    camera_info_topic: /camera/front_ptz/camera_info
+    width: 640
+    height: 360
+    fps: 15
+    hfov_deg: 90.0              # approximate wide-angle FOV; replace with calibrated camera_matrix after checkerboard cal
+    # camera_matrix: [fx, 0, cx, 0, fy, cy, 0, 0, 1]
+    # distortion_coefficients: [k1, k2, p1, p2, k3]
+
+  rear_ptz:
+    source_type: rtsp
+    codec: h264
+    stream_profile: sub
+    rtsp_main_url: "rtsp://${REOLINK_USER:-admin}:${REOLINK_PASS:-}@${REAR_PTZ_IP:-192.168.1.62}:554/Preview_01_main"
+    rtsp_sub_url:  "rtsp://${REOLINK_USER:-admin}:${REOLINK_PASS:-}@${REAR_PTZ_IP:-192.168.1.62}:554/Preview_01_sub"
+    optical_frame: rear_ptz_camera_optical_frame
+    image_topic: /camera/rear_ptz/image
+    camera_info_topic: /camera/rear_ptz/camera_info
+    width: 640
+    height: 360
+    fps: 15
+    hfov_deg: 90.0
+
+  wrist:
+    # default pulls localhost MediaMTX relay (config/mediamtx.yml) so Raylib UI and Jetson visual servoing
+    # can share /dev/video0 simultaneously; set source_type: v4l2 for direct USB capture without MediaMTX,
+    # or point rtsp_*_url at a PoE camera IP if a PoE gripper camera is used later
+    source_type: rtsp
+    codec: h264
+    stream_profile: main
+    rtsp_main_url: "rtsp://${WRIST_RTSP_HOST:-127.0.0.1}:8554/wrist"
+    rtsp_sub_url:  "rtsp://${WRIST_RTSP_HOST:-127.0.0.1}:8554/wrist"
+    device: /dev/video0
+    use_mjpeg: true
+    optical_frame: wrist_camera_optical_frame
+    image_topic: /camera/wrist/image
+    camera_info_topic: /camera/wrist/camera_info
+    width: 640
+    height: 480
+    fps: 15
+    hfov_deg: 80.0
