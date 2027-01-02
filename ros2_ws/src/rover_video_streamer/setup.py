@@ -1,3 +1,5 @@
+from glob import glob
+import os
 from setuptools import find_packages, setup
 
 package_name = 'rover_video_streamer'
@@ -10,6 +12,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        (os.path.join('share', package_name, 'config'), glob('config/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -24,7 +27,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'video_streamer = rover_video_streamer.video_streamer:main'
+            'video_streamer = rover_video_streamer.video_streamer:main',
+            'rtsp_camera_node = rover_video_streamer.rtsp_camera_node:main',
         ],
     },
 )
